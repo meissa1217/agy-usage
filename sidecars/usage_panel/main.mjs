@@ -9,7 +9,7 @@
 import { readFileSync } from 'node:fs';
 import { dirname, join } from 'node:path';
 import { fileURLToPath } from 'node:url';
-import { queryUsage, refreshAntigravityProjects, refreshLiveRatesIfNeeded } from './usage_reader.mjs';
+import { queryUsage, refreshAntigravityProjects } from './usage_reader.mjs';
 
 const { SidecarApp, Response } = await import('sidecar_sdk').catch(() =>
   import('/Users/ahmetsahin/.gemini/antigravity/lib/node_modules/sidecar_sdk/index.mjs')
@@ -23,7 +23,6 @@ const STATIC = {
 const NO_STORE = { 'Cache-Control': 'no-store' };
 
 const app = new SidecarApp();
-refreshLiveRatesIfNeeded();
 
 app.page('/', () => new Response(readFileSync(join(__dirname, 'index.html'), 'utf-8'), {
   contentType: 'text/html; charset=utf-8',
@@ -42,14 +41,13 @@ app.api(
   '/api/usage',
   async (data) => {
     await refreshAntigravityProjects();
-    refreshLiveRatesIfNeeded();
 
     const currentConversationId =
       (typeof data.conversationId === 'string' && data.conversationId.trim()) ||
       app.config.conversationId ||
       '';
     const result = queryUsage({
-      period: typeof data.period === 'string' ? data.period : '7d',
+      period: typeof data.period === 'string' ? data.period : '12h',
       scope: typeof data.scope === 'string' ? data.scope : 'all',
       family: typeof data.family === 'string' ? data.family : '',
       timeZone: typeof data.tz === 'string' ? data.tz : undefined,

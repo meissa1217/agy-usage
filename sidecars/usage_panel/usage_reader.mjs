@@ -3,8 +3,8 @@
  *
  * Scans Antigravity conversation SQLite databases (app, cli, ide, backup),
  * decodes protobuf step & generation usage records using node:sqlite,
- * deduplicates retries across roots, resolves model families and API-equivalent
- * costs/cache savings, and caches unchanged databases by stat + WAL fingerprint.
+ * deduplicates retries across roots, resolves model slugs and cache stats,
+ * and caches unchanged databases by stat + WAL fingerprint.
  */
 
 import { DatabaseSync } from 'node:sqlite';
@@ -16,10 +16,6 @@ const HOUR_MS = 3600000;
 const DAY_MS = 86400000;
 const QUARTER_HOUR_MS = 900000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
-const LITELLM_RATES_URL =
-  'https://raw.githubusercontent.com/BerriAI/litellm/main/model_prices_and_context_window.json';
-const RATES_TTL_MS = 86400000;
-const RATES_RETRY_FLOOR_MS = 60000;
 const PROJECTS_TTL_MS = 30000;
 
 export const MODEL_IDS = {
@@ -89,44 +85,24 @@ export const FAMILIES = [
   { id: 'carbon', label: 'Gemini 4 Carbon', colorVar: '--f-carbon' },
   { id: 'argon', label: 'Gemini 4 Argon', colorVar: '--f-argon' },
   { id: 'hydrogen', label: 'Gemini 4 Hydrogen', colorVar: '--f-hydrogen' },
+  { id: 'neon', label: 'Gemini 4 Neon', colorVar: '--f-neon' },
   { id: 'flash', label: 'Gemini Flash', colorVar: '--f-flash' },
   { id: 'claude', label: 'Claude', colorVar: '--f-claude' },
   { id: 'other', label: 'Other', colorVar: '--f-other' },
 ];
 
-// Built-in standard (non-promotional) API-equivalent rates (USD per 1M tokens)
-export const RATE_TABLE = {
-  'gemini-4-carbon': { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 4 },
-  'gemini-pro-orchestrator': { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 4 },
-  'gemini-pro-orchestrator-argon': { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 4 },
-  'gemini-4-argon': { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 4 },
-  'gemini-4-hydrogen': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.075, cwPerM: 1.5 },
-  'gemini-3.8-flash': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.15, cwPerM: 1.5 },
-  'gemini-flash-worker-agy': { inPerM: 1.5, outPerM: 7.5, crPerM: 0.15, cwPerM: 1.5 },
-  'gemini-3.7-flash': { inPerM: 0.75, outPerM: 3.75, crPerM: 0.075, cwPerM: 0.75 },
-  'gemini-3.6-flash': { inPerM: 0.75, outPerM: 3.75, crPerM: 0.075, cwPerM: 0.75 },
-  'gemini-3.5-flash': { inPerM: 1.5, outPerM: 9, crPerM: 0.15, cwPerM: 1.5 },
-  'gemini-3.5-flash-lite': { inPerM: 0.3, outPerM: 2.5, crPerM: 0.03, cwPerM: 0.3 },
-  'gemini-2.5-flash': { inPerM: 0.3, outPerM: 2.5, crPerM: 0.03, cwPerM: 0.3 },
-  'gemini-3.1-flash-lite': { inPerM: 0.25, outPerM: 1.5, crPerM: 0.025, cwPerM: 0.25 },
-  'gemini-2.5-flash-lite': { inPerM: 0.1, outPerM: 0.4, crPerM: 0.01, cwPerM: 0.1 },
-  'gemini-3-flash-preview': { inPerM: 0.5, outPerM: 3, crPerM: 0.05, cwPerM: 0.5 },
-  'gemini-3.1-flash-image': { inPerM: 0.5, outPerM: 3, crPerM: 0.05, cwPerM: 0.5 },
-  'gemini-3.1-pro': { inPerM: 2, outPerM: 12, crPerM: 0.2, cwPerM: 2 },
-  'gemini-2.5-pro': { inPerM: 1.25, outPerM: 10, crPerM: 0.125, cwPerM: 1.25 },
-  'claude-opus-5-5': { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 5 },
-  'claude-opus-5': { inPerM: 5, outPerM: 25, crPerM: 0.5, cwPerM: 6.25 },
-  'claude-opus-4-6': { inPerM: 5, outPerM: 25, crPerM: 0.5, cwPerM: 6.25 },
-  'claude-opus-4-5': { inPerM: 5, outPerM: 25, crPerM: 0.5, cwPerM: 6.25 },
-  'claude-opus-4': { inPerM: 15, outPerM: 75, crPerM: 1.5, cwPerM: 18.75 },
-  'claude-sonnet-5-5': { inPerM: 2, outPerM: 10, crPerM: 0.1, cwPerM: 2.5 },
-  'claude-sonnet-4-6': { inPerM: 3, outPerM: 15, crPerM: 0.3, cwPerM: 3.75 },
-  'claude-sonnet-4-5': { inPerM: 3, outPerM: 15, crPerM: 0.3, cwPerM: 3.75 },
-  'claude-sonnet-4': { inPerM: 3, outPerM: 15, crPerM: 0.3, cwPerM: 3.75 },
-  'claude-haiku-5-5': { inPerM: 0.1, outPerM: 0.5, crPerM: 0.01, cwPerM: 0.125 },
-  'claude-haiku-4-5': { inPerM: 1, outPerM: 5, crPerM: 0.1, cwPerM: 1.25 },
-  'gpt-oss-120b': { inPerM: 0.15, outPerM: 0.6, crPerM: 0.15, cwPerM: 0.15 },
-};
+const FAMILY_PALETTE = [
+  '--f-carbon',
+  '--f-argon',
+  '--f-hydrogen',
+  '--f-neon',
+  '--f-flash',
+  '--f-claude',
+  '--f-teal',
+  '--f-indigo',
+  '--f-rose',
+  '--f-lime',
+];
 
 const EFFORT_RE = /-(?:extra-low|low|medium|high|xhigh|tiered|thinking|control|agent|safety-le|customtools)$/;
 const VARIANT_RE = /-(?:agent(?:-[ab])?|[abfn])$/;
@@ -254,8 +230,7 @@ export function normalizeModelSlug(rawName) {
 
 function isConcreteModel(model) {
   return (
-    (model === 'gemini-pro-orchestrator' ||
-      model === 'gemini-pro-orchestrator-argon' ||
+    (/^gemini-pro-orchestrator(?:-[a-z0-9-]+)?$/.test(model) ||
       model === 'gemini-flash-worker-agy' ||
       /^(?:gemini-\d|claude-(?:sonnet|opus|haiku)-\d|gpt-)/.test(model)) &&
     !/^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(model) &&
@@ -274,310 +249,70 @@ function pickBestModelName(rawNames) {
 }
 
 export function classifyFamily(model) {
-  const m = String(model || '').toLowerCase();
-  if (m.includes('orchestrator-argon') || m.startsWith('gemini-4-argon')) {
-    return 'argon';
+  let m = String(model || '').trim().toLowerCase();
+  if (!m || m === 'antigravity-unknown' || m.startsWith('antigravity-model-')) {
+    return 'other';
   }
-  if (m.startsWith('gemini-4-carbon') || m.startsWith('gemini-pro-orchestrator')) {
-    return 'carbon';
+  for (let i = 0; i < 4; i++) {
+    const next = m.replace(EFFORT_RE, '').replace(VARIANT_RE, '');
+    if (next === m || !next) break;
+    m = next;
   }
-  if (m.startsWith('gemini-4-hydrogen')) {
-    return 'hydrogen';
-  }
-  if (m.startsWith('gemini-flash') || /^gemini-.*-flash/.test(m)) {
-    return 'flash';
-  }
-  if (m.startsWith('claude-')) {
-    return 'claude';
-  }
-  return 'other';
+  return m || 'other';
 }
 
-// ---------------------------------------------------------------------------
-// Standard (Non-Promo) Pricing + Live 24h LiteLLM Sync
-// ---------------------------------------------------------------------------
-
-const rateLookupCache = new Map();
-let liveRateMap = new Map();
-let liveRatesMeta = {
-  fetchedAtMs: 0,
-  lastAttemptMs: 0,
-  updatedAt: null,
-  source: 'builtin',
-  version: 1,
-};
-let ratesInFlight = null;
-
-function applyStandardNonPromoOverride(slug, rate) {
-  if (!rate) return null;
-  const s = String(slug || '').toLowerCase();
-  const isCarbonOrArgon =
-    s.startsWith('gemini-4-carbon') ||
-    s.startsWith('gemini-4-argon') ||
-    s.startsWith('gemini-pro-orchestrator');
-  if (isCarbonOrArgon && Math.abs(rate.inPerM - 2) < 0.01 && Math.abs(rate.outPerM - 10) < 0.01) {
-    return { inPerM: 4, outPerM: 20, crPerM: 0.2, cwPerM: 4 };
+function hashSlug(str) {
+  let h = 2166136261;
+  for (let i = 0; i < str.length; i++) {
+    h ^= str.charCodeAt(i);
+    h = Math.imul(h, 16777619);
   }
-  const is38Flash = s.startsWith('gemini-3.8-flash') || s === 'gemini-flash-worker-agy';
-  if (is38Flash && Math.abs(rate.inPerM - 0.75) < 0.01 && Math.abs(rate.outPerM - 3.75) < 0.01) {
-    return { inPerM: 1.5, outPerM: 7.5, crPerM: 0.15, cwPerM: 1.5 };
-  }
-  return rate;
+  return h >>> 0;
 }
 
-function parseLiteLlmDocument(document) {
-  const map = new Map();
-  if (!document || typeof document !== 'object') return map;
-  const prio = new Map();
+function preferredColorVarForFamily(id) {
+  const m = String(id || '').toLowerCase();
+  if (m === 'other') return '--f-other';
+  if (m === 'gemini-4-carbon' || m === 'gemini-pro-orchestrator') return '--f-carbon';
+  if (m === 'gemini-4-argon') return '--f-argon';
+  if (m === 'gemini-4-hydrogen') return '--f-hydrogen';
+  if (m === 'gemini-4-neon') return '--f-neon';
+  if (m === 'gemini-flash-worker-agy' || /^gemini-.*-flash/.test(m)) return '--f-flash';
+  if (m.startsWith('claude-opus-')) return '--f-claude';
+  if (m.startsWith('claude-sonnet-')) return '--f-indigo';
+  if (m.startsWith('claude-haiku-')) return '--f-teal';
+  if (m.startsWith('gemini-pro-orchestrator-')) return '--f-rose';
+  return '';
+}
 
-  for (const [rawKey, entry] of Object.entries(document)) {
-    if (!entry || typeof entry !== 'object') continue;
-    if (entry.mode && entry.mode !== 'chat') continue;
-    if (typeof entry.input_cost_per_token !== 'number' || typeof entry.output_cost_per_token !== 'number') {
+function assignFamilyColors(families) {
+  const used = new Set();
+  for (const f of families) {
+    if (f.id === 'other') {
+      f.colorVar = '--f-other';
       continue;
     }
-
-    let bareKey = rawKey.toLowerCase();
-    let score = 0;
-    if (!bareKey.includes('/')) {
-      score = 4;
-    } else if (bareKey.startsWith('gemini/') || bareKey.startsWith('anthropic/')) {
-      bareKey = bareKey.slice(bareKey.indexOf('/') + 1);
-      score = 3;
-    } else if (bareKey.startsWith('vertex_ai/')) {
-      bareKey = bareKey.slice('vertex_ai/'.length);
-      score = 2;
-    } else {
-      continue;
+    const pref = preferredColorVarForFamily(f.id);
+    if (pref && !used.has(pref)) {
+      f.colorVar = pref;
+      used.add(pref);
     }
-
-    const slug = normalizeModelSlug(bareKey);
-    if (!slug) continue;
-    if ((prio.get(slug) || 0) >= score) continue;
-    prio.set(slug, score);
-
-    const inPerM = Number((entry.input_cost_per_token * 1e6).toFixed(6));
-    const outPerM = Number((entry.output_cost_per_token * 1e6).toFixed(6));
-    const crPerM =
-      typeof entry.cache_read_input_token_cost === 'number'
-        ? Number((entry.cache_read_input_token_cost * 1e6).toFixed(6))
-        : Number((inPerM * 0.1).toFixed(6));
-    const cwPerM =
-      typeof entry.cache_creation_input_token_cost === 'number'
-        ? Number((entry.cache_creation_input_token_cost * 1e6).toFixed(6))
-        : slug.startsWith('claude-')
-          ? Number((inPerM * 1.25).toFixed(6))
-          : inPerM;
-
-    map.set(slug, { inPerM, outPerM, crPerM, cwPerM });
   }
-  return map;
-}
-
-function getRatesCachePath(geminiDir = join(homedir(), '.gemini')) {
-  return join(geminiDir, 'antigravity', 'plugin_data', 'usage', 'model-rates.json');
-}
-
-function initLiveRatesSync(geminiDir = join(homedir(), '.gemini')) {
-  const cachePath = getRatesCachePath(geminiDir);
-  try {
-    if (existsSync(cachePath)) {
-      const parsedFile = JSON.parse(readFileSync(cachePath, 'utf8'));
-      const doc = parsedFile?.document || parsedFile;
-      const parsedMap = parseLiteLlmDocument(doc);
-      if (parsedMap.size > 0) {
-        liveRateMap = parsedMap;
-        liveRatesMeta = {
-          fetchedAtMs: Number(parsedFile?.fetchedAtMs) || statSync(cachePath).mtimeMs,
-          lastAttemptMs: 0,
-          updatedAt: parsedFile?.fetchedAtMs
-            ? new Date(Number(parsedFile.fetchedAtMs)).toISOString()
-            : null,
-          source: 'litellm-cache',
-          version: liveRatesMeta.version + 1,
-        };
-        return;
-      }
-    }
-  } catch {
-    // ignore corrupt cache and fall back
-  }
-
-  // Optional local seed from ~/.t3/userdata/usage-model-rates.json on first boot
-  const t3SeedPath = join(homedir(), '.t3', 'userdata', 'usage-model-rates.json');
-  try {
-    if (geminiDir === join(homedir(), '.gemini') && existsSync(t3SeedPath)) {
-      const seed = JSON.parse(readFileSync(t3SeedPath, 'utf8'));
-      const parsedMap = parseLiteLlmDocument(seed?.document);
-      if (parsedMap.size > 0) {
-        liveRateMap = parsedMap;
-        const ts = Number(seed?.fetchedAtMs) || Date.now();
-        liveRatesMeta = {
-          fetchedAtMs: ts,
-          lastAttemptMs: 0,
-          updatedAt: new Date(ts).toISOString(),
-          source: 'litellm-cache',
-          version: liveRatesMeta.version + 1,
-        };
-        try {
-          mkdirSync(dirname(cachePath), { recursive: true });
-          writeFileSync(
-            cachePath,
-            JSON.stringify({ fetchedAtMs: ts, source: LITELLM_RATES_URL, document: seed.document })
-          );
-        } catch {
-          // ignore read-only FS errors
-        }
-      }
-    }
-  } catch {
-    // ignore missing or invalid seed
-  }
-}
-
-initLiveRatesSync();
-
-export function refreshLiveRatesIfNeeded(geminiDir = join(homedir(), '.gemini')) {
-  const now = Date.now();
-  if (liveRatesMeta.fetchedAtMs > 0 && now - liveRatesMeta.fetchedAtMs < RATES_TTL_MS) {
-    return ratesInFlight || Promise.resolve(false);
-  }
-  if (now - liveRatesMeta.lastAttemptMs < RATES_RETRY_FLOOR_MS) {
-    return ratesInFlight || Promise.resolve(false);
-  }
-  if (ratesInFlight) return ratesInFlight;
-
-  liveRatesMeta.lastAttemptMs = now;
-  ratesInFlight = (async () => {
-    try {
-      const res = await fetch(LITELLM_RATES_URL, {
-        headers: { accept: 'application/json' },
-        signal: AbortSignal.timeout(8000),
-      });
-      if (!res.ok) return false;
-      const doc = await res.json();
-      const parsedMap = parseLiteLlmDocument(doc);
-      if (parsedMap.size === 0) return false;
-
-      const fetchedAtMs = Date.now();
-      liveRateMap = parsedMap;
-      liveRatesMeta = {
-        fetchedAtMs,
-        lastAttemptMs: fetchedAtMs,
-        updatedAt: new Date(fetchedAtMs).toISOString(),
-        source: LITELLM_RATES_URL,
-        version: liveRatesMeta.version + 1,
-      };
-      rateLookupCache.clear();
-      cachedIndex.atMs = 0;
-      cachedIndex.signature = '';
-
-      try {
-        const cachePath = getRatesCachePath(geminiDir);
-        mkdirSync(dirname(cachePath), { recursive: true });
-        writeFileSync(cachePath, JSON.stringify({ fetchedAtMs, source: LITELLM_RATES_URL, document: doc }));
-      } catch {
-        // non-fatal if disk write fails
-      }
-      return true;
-    } catch {
-      return false;
-    } finally {
-      ratesInFlight = null;
-    }
-  })();
-
-  return ratesInFlight;
-}
-
-function getBaseRate(slug) {
-  return liveRateMap.get(slug) ?? RATE_TABLE[slug] ?? null;
-}
-
-export function lookupRate(model) {
-  const raw = String(model || '').trim().toLowerCase();
-  if (!raw || raw === 'antigravity-unknown' || raw.startsWith('antigravity-model-')) {
-    return null;
-  }
-  if (rateLookupCache.has(raw)) {
-    return rateLookupCache.get(raw);
-  }
-
-  let matchedSlug = raw;
-  let found = getBaseRate(raw);
-
-  if (!found) {
-    let cur = raw;
-    for (let i = 0; i < 4; i++) {
-      const next = cur.replace(EFFORT_RE, '').replace(VARIANT_RE, '');
-      if (next === cur) break;
-      cur = next;
-      const r = getBaseRate(cur);
-      if (r) {
-        found = r;
-        matchedSlug = cur;
+  for (const f of families) {
+    if (f.colorVar) continue;
+    const start = hashSlug(f.id) % FAMILY_PALETTE.length;
+    let picked = '';
+    for (let i = 0; i < FAMILY_PALETTE.length; i++) {
+      const candidate = FAMILY_PALETTE[(start + i) % FAMILY_PALETTE.length];
+      if (!used.has(candidate)) {
+        picked = candidate;
         break;
       }
     }
-    if (!found) {
-      let fallbackKey = '';
-      if (cur === 'gemini-3-flash' || /^gemini-3-flash-(?:agent(?:-[ab])?|[ab])$/.test(raw)) {
-        fallbackKey = 'gemini-3-flash-preview';
-      } else if (cur.startsWith('gemini-4-argon')) {
-        fallbackKey = 'gemini-4-argon';
-      } else if (cur.startsWith('gemini-4-carbon')) {
-        fallbackKey = 'gemini-4-carbon';
-      } else if (cur.startsWith('gemini-4-hydrogen')) {
-        fallbackKey = 'gemini-4-hydrogen';
-      } else if (cur.startsWith('gemini-3.8-flash')) {
-        fallbackKey = 'gemini-3.8-flash';
-      } else if (cur.startsWith('gemini-3.7-flash')) {
-        fallbackKey = 'gemini-3.7-flash';
-      } else if (cur.startsWith('gemini-3.6-flash')) {
-        fallbackKey = 'gemini-3.6-flash';
-      } else if (cur.startsWith('gemini-3.5-flash-lite')) {
-        fallbackKey = 'gemini-3.5-flash-lite';
-      } else if (cur.startsWith('gemini-3.5-flash')) {
-        fallbackKey = 'gemini-3.5-flash';
-      } else if (cur.startsWith('claude-opus-5-5')) {
-        fallbackKey = 'claude-opus-5-5';
-      } else if (cur.startsWith('claude-sonnet-5-5')) {
-        fallbackKey = 'claude-sonnet-5-5';
-      }
-      if (fallbackKey) {
-        found = getBaseRate(fallbackKey);
-        matchedSlug = fallbackKey;
-      }
-    }
+    f.colorVar = picked || FAMILY_PALETTE[start];
+    used.add(f.colorVar);
   }
-
-  const finalRate = applyStandardNonPromoOverride(matchedSlug, found);
-  rateLookupCache.set(raw, finalRate);
-  return finalRate;
-}
-
-function scoreRecordPricing(model, totals) {
-  const rate = lookupRate(model);
-  if (!rate) {
-    return {
-      costUsd: 0,
-      cacheSavingsUsd: 0,
-      catCost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
-      priced: false,
-    };
-  }
-  const input = (totals.uncachedInputTokens / 1e6) * rate.inPerM;
-  const cacheRead = (totals.cachedInputTokens / 1e6) * rate.crPerM;
-  const cacheWrite = (totals.cacheCreationTokens / 1e6) * (rate.cwPerM ?? rate.inPerM);
-  const output = (totals.outputTokens / 1e6) * rate.outPerM;
-  const costUsd = input + cacheRead + cacheWrite + output;
-  const cacheSavingsUsd = (totals.cachedInputTokens / 1e6) * Math.max(0, rate.inPerM - rate.crPerM);
-  return {
-    costUsd,
-    cacheSavingsUsd,
-    catCost: { input, cacheRead, cacheWrite, output },
-    priced: true,
-  };
+  return families;
 }
 
 // ---------------------------------------------------------------------------
@@ -1220,12 +955,11 @@ function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
     }
   }
 
-  // Include active project signature, live rates version & summary fingerprints
+  // Include active project signature & summary fingerprints
   for (const s of summaryCache.values()) {
     signatureParts.push(`sum=${s.fingerprint}`);
   }
   signatureParts.push(`proj=${projectsCache.sig}`);
-  signatureParts.push(`rates=${liveRatesMeta.version}`);
   const signature = signatureParts.join('|');
 
   if (cachedIndex.signature === signature && cachedIndex.records.length > 0) {
@@ -1331,7 +1065,6 @@ function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
     const g = groups[i];
     const meta = sessionsMeta.get(g.sessionId);
     const proj = resolveSessionProject(meta, projectsCache);
-    const pricing = scoreRecordPricing(g.model, g.totals);
     const processedTokens =
       g.totals.uncachedInputTokens +
       g.totals.cachedInputTokens +
@@ -1350,10 +1083,6 @@ function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
       timestampMs: g.timestampMs,
       totals: g.totals,
       processedTokens,
-      costUsd: pricing.costUsd,
-      cacheSavingsUsd: pricing.cacheSavingsUsd,
-      catCost: pricing.catCost,
-      priced: pricing.priced,
     });
   }
 
@@ -1468,10 +1197,6 @@ function formatHourTooltip(ts, timeZone) {
   }
 }
 
-function roundUsd(n) {
-  return Math.round(n * 1e6) / 1e6;
-}
-
 function emptyAgg() {
   return {
     uncachedInputTokens: 0,
@@ -1480,11 +1205,7 @@ function emptyAgg() {
     outputTokens: 0,
     reasoningTokens: 0,
     processedTokens: 0,
-    costUsd: 0,
-    cacheSavingsUsd: 0,
-    catCost: { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 },
     records: 0,
-    unpricedRecords: 0,
     sessions: new Set(),
     rootSessions: new Set(),
     subagentSessions: new Set(),
@@ -1498,33 +1219,38 @@ function addRecordToAgg(agg, rec) {
   agg.outputTokens += rec.totals.outputTokens;
   agg.reasoningTokens += rec.totals.reasoningTokens;
   agg.processedTokens += rec.processedTokens;
-  agg.costUsd += rec.costUsd;
-  agg.cacheSavingsUsd += rec.cacheSavingsUsd;
-  agg.catCost.input += rec.catCost.input;
-  agg.catCost.cacheRead += rec.catCost.cacheRead;
-  agg.catCost.cacheWrite += rec.catCost.cacheWrite;
-  agg.catCost.output += rec.catCost.output;
   agg.records += 1;
-  if (!rec.priced) agg.unpricedRecords += 1;
   agg.sessions.add(rec.sessionId);
   if (rec.isSubagent) agg.subagentSessions.add(rec.sessionId);
   else agg.rootSessions.add(rec.sessionId);
 }
 
+function computeCacheHitRate(agg) {
+  const inputTotal =
+    (agg.uncachedInputTokens || 0) +
+    (agg.cachedInputTokens || 0) +
+    (agg.cacheCreationTokens || 0);
+  return inputTotal > 0 ? (agg.cachedInputTokens || 0) / inputTotal : 0;
+}
+
 export function queryUsage(options = {}) {
-  const period = ['24h', '7d', '30d', '90d'].includes(options.period) ? options.period : '7d';
+  const period = ['12h', '24h', '7d', '30d'].includes(options.period) ? options.period : '12h';
   const scope = typeof options.scope === 'string' && options.scope.trim() ? options.scope.trim() : 'all';
-  const familyFilter =
-    typeof options.family === 'string' && FAMILIES.some((f) => f.id === options.family)
-      ? options.family
-      : '';
+  const requestedFamily = typeof options.family === 'string' ? options.family.trim().toLowerCase() : '';
   const currentConversationId =
     typeof options.currentConversationId === 'string' ? options.currentConversationId.trim() : '';
 
   const index = loadUsageIndex(options.geminiDir);
+  const hasCurrentConversation = Boolean(
+    currentConversationId &&
+      index.records.some(
+        (rec) => rec.sessionId === currentConversationId || rec.rootSessionId === currentConversationId
+      )
+  );
+  const effectiveScope = scope === 'current' && !hasCurrentConversation ? 'all' : scope;
   const dayFmt = makeDayFormatter(options.timeZone);
   const nowMs = Date.now();
-  const isHourly = period === '24h';
+  const isHourly = period === '12h' || period === '24h';
 
   // 1. Build time slots & filter to window
   let slots = [];
@@ -1535,10 +1261,11 @@ export function queryUsage(options = {}) {
   let untilDay = '';
 
   if (isHourly) {
+    const hoursCount = period === '12h' ? 12 : 24;
     const endHourMs = Math.floor(nowMs / HOUR_MS) * HOUR_MS;
-    sinceMs = endHourMs - 23 * HOUR_MS;
+    sinceMs = endHourMs - (hoursCount - 1) * HOUR_MS;
     untilMs = endHourMs + HOUR_MS;
-    for (let i = 0; i < 24; i++) {
+    for (let i = 0; i < hoursCount; i++) {
       const ts = sinceMs + i * HOUR_MS;
       const key = new Date(ts).toISOString();
       const slot = {
@@ -1547,7 +1274,9 @@ export function queryUsage(options = {}) {
         label: formatHourTooltip(ts, dayFmt.timeZone),
         shortLabel: formatHourShort(ts, dayFmt.timeZone),
         processedTokens: 0,
-        costUsd: 0,
+        uncachedInputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
         records: 0,
         sessions: new Set(),
         byFamily: {},
@@ -1558,7 +1287,7 @@ export function queryUsage(options = {}) {
     sinceDay = dayFmt.formatDay(sinceMs);
     untilDay = dayFmt.formatDay(nowMs);
   } else {
-    const daysCount = period === '90d' ? 90 : period === '30d' ? 30 : 7;
+    const daysCount = period === '30d' ? 30 : 7;
     const dayKeys = buildDayWindow(daysCount, nowMs, dayFmt);
     sinceDay = dayKeys[0];
     untilDay = dayKeys[dayKeys.length - 1];
@@ -1570,7 +1299,9 @@ export function queryUsage(options = {}) {
         label: formatDayShort(dayKey),
         shortLabel: formatDayShort(dayKey),
         processedTokens: 0,
-        costUsd: 0,
+        uncachedInputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
         records: 0,
         sessions: new Set(),
         byFamily: {},
@@ -1632,7 +1363,7 @@ export function queryUsage(options = {}) {
   }
 
   const scopes = [{ id: 'all', label: 'All usage', tokens: allWindowTokens }];
-  if (currentConversationId) {
+  if (hasCurrentConversation) {
     scopes.push({ id: 'current', label: 'This conversation', tokens: currentConvTokens });
   }
   const sortedProjects = [...projectCounts.values()].sort(
@@ -1641,7 +1372,7 @@ export function queryUsage(options = {}) {
   for (const proj of sortedProjects) {
     scopes.push(proj);
   }
-  if (noProjectTokens > 0 || scope === 'project:none') {
+  if (noProjectTokens > 0 || effectiveScope === 'project:none') {
     scopes.push({ id: 'project:none', label: 'No project', tokens: noProjectTokens });
   }
   const surfaceLabels = { app: 'Desktop app', cli: 'CLI', ide: 'IDE' };
@@ -1652,78 +1383,85 @@ export function queryUsage(options = {}) {
 
   // 3. Apply scope filter
   const matchesScope = (rec) => {
-    if (scope === 'all') return true;
-    if (scope === 'current') {
+    if (effectiveScope === 'all') return true;
+    if (effectiveScope === 'current') {
       return (
         Boolean(currentConversationId) &&
         (rec.sessionId === currentConversationId || rec.rootSessionId === currentConversationId)
       );
     }
-    if (scope.startsWith('conversation:')) {
-      const cid = scope.slice('conversation:'.length);
+    if (effectiveScope.startsWith('conversation:')) {
+      const cid = effectiveScope.slice('conversation:'.length);
       return Boolean(cid) && (rec.sessionId === cid || rec.rootSessionId === cid);
     }
-    if (scope === 'project:none') {
+    if (effectiveScope === 'project:none') {
       return !rec.projectKey || rec.projectKey === 'none';
     }
-    if (scope.startsWith('project:')) {
-      return rec.projectKey === scope.slice('project:'.length);
+    if (effectiveScope.startsWith('project:')) {
+      return rec.projectKey === effectiveScope.slice('project:'.length);
     }
-    if (scope.startsWith('surface:')) {
-      return rec.surface === scope.slice('surface:'.length);
+    if (effectiveScope.startsWith('surface:')) {
+      return rec.surface === effectiveScope.slice('surface:'.length);
     }
     return true;
   };
 
   const scopedRecords = windowRecords.filter(({ rec }) => matchesScope(rec));
 
-  // 4. Compute all-family summary for hero family rows (before solo filter)
+  // 4. Compute all-family summary for hero model-slug rows (before solo filter)
   const familyTotalsMap = new Map();
   const scopedAllAgg = emptyAgg();
-  for (const f of FAMILIES) {
-    familyTotalsMap.set(f.id, {
-      id: f.id,
-      label: f.label,
-      colorVar: f.colorVar,
-      processedTokens: 0,
-      costUsd: 0,
-      sessions: new Set(),
-      records: 0,
-    });
-  }
   for (const { rec } of scopedRecords) {
     addRecordToAgg(scopedAllAgg, rec);
-    const ft = familyTotalsMap.get(rec.family) || familyTotalsMap.get('other');
+    const fid = rec.family || 'other';
+    let ft = familyTotalsMap.get(fid);
+    if (!ft) {
+      ft = {
+        id: fid,
+        label: fid === 'other' ? 'Other' : fid,
+        colorVar: '',
+        processedTokens: 0,
+        uncachedInputTokens: 0,
+        cachedInputTokens: 0,
+        cacheCreationTokens: 0,
+        sessions: new Set(),
+        records: 0,
+      };
+      familyTotalsMap.set(fid, ft);
+    }
     ft.processedTokens += rec.processedTokens;
-    ft.costUsd += rec.costUsd;
+    ft.uncachedInputTokens += rec.totals.uncachedInputTokens;
+    ft.cachedInputTokens += rec.totals.cachedInputTokens;
+    ft.cacheCreationTokens += rec.totals.cacheCreationTokens;
     ft.sessions.add(rec.sessionId);
     ft.records += 1;
   }
 
-  const families = [...familyTotalsMap.values()]
-    .filter((f) => f.processedTokens > 0 || f.records > 0)
-    .map((f) => ({
-      id: f.id,
-      label: f.label,
-      colorVar: f.colorVar,
-      processedTokens: f.processedTokens,
-      costUsd: roundUsd(f.costUsd),
-      sessions: f.sessions.size,
-      records: f.records,
-      tokenShare:
-        scopedAllAgg.processedTokens > 0 ? f.processedTokens / scopedAllAgg.processedTokens : 0,
-      costShare: scopedAllAgg.costUsd > 0 ? f.costUsd / scopedAllAgg.costUsd : 0,
-    }))
-    .sort((a, b) => b.processedTokens - a.processedTokens || b.costUsd - a.costUsd);
+  const families = assignFamilyColors(
+    [...familyTotalsMap.values()]
+      .filter((f) => f.processedTokens > 0 || f.records > 0)
+      .map((f) => ({
+        id: f.id,
+        label: f.label,
+        colorVar: f.colorVar,
+        processedTokens: f.processedTokens,
+        cacheHitRate: computeCacheHitRate(f),
+        sessions: f.sessions.size,
+        records: f.records,
+        tokenShare:
+          scopedAllAgg.processedTokens > 0 ? f.processedTokens / scopedAllAgg.processedTokens : 0,
+      }))
+      .sort((a, b) => b.processedTokens - a.processedTokens || b.records - a.records)
+  );
 
-  // 5. Apply optional family solo filter for totals, chart series, and breakdown
+  // 5. Apply optional family solo filter for totals and chart series
+  const familyFilter =
+    requestedFamily && families.some((f) => f.id === requestedFamily) ? requestedFamily : '';
   const activeRecords = familyFilter
     ? scopedRecords.filter(({ rec }) => rec.family === familyFilter)
     : scopedRecords;
 
   const totalAgg = emptyAgg();
-  const byModel = new Map();
-  const bySession = new Map();
 
   for (const { rec, slotKey } of activeRecords) {
     addRecordToAgg(totalAgg, rec);
@@ -1732,60 +1470,18 @@ export function queryUsage(options = {}) {
     const slot = slotByKey.get(slotKey);
     if (slot) {
       slot.processedTokens += rec.processedTokens;
-      slot.costUsd += rec.costUsd;
       slot.records += 1;
       slot.sessions.add(rec.sessionId);
-      const fb = slot.byFamily[rec.family] || { processedTokens: 0, costUsd: 0 };
+      const fb = slot.byFamily[rec.family] || { processedTokens: 0 };
       fb.processedTokens += rec.processedTokens;
-      fb.costUsd += rec.costUsd;
       slot.byFamily[rec.family] = fb;
     }
-
-    // By model
-    let mAgg = byModel.get(rec.model);
-    if (!mAgg) {
-      mAgg = {
-        ...emptyAgg(),
-        model: rec.model,
-        family: rec.family,
-        rate: lookupRate(rec.model),
-      };
-      byModel.set(rec.model, mAgg);
-    }
-    addRecordToAgg(mAgg, rec);
-
-    // By session
-    let sAgg = bySession.get(rec.sessionId);
-    if (!sAgg) {
-      const meta = index.sessionsMeta.get(rec.sessionId);
-      let displayTitle = meta?.title || '';
-      if (!displayTitle && meta?.agentName && meta?.rootTitle) {
-        displayTitle = `${meta.agentName} · ${meta.rootTitle}`;
-      } else if (!displayTitle && meta?.agentName) {
-        displayTitle = meta.agentName;
-      } else if (!displayTitle) {
-        displayTitle = rec.sessionId.slice(0, 8);
-      }
-      sAgg = {
-        ...emptyAgg(),
-        sessionId: rec.sessionId,
-        title: displayTitle,
-        surface: rec.surface,
-        workspaceLabel: rec.workspaceLabel,
-        isSubagent: rec.isSubagent,
-        lastTimestampMs: rec.timestampMs,
-        modelCounts: new Map(),
-        primaryFamily: rec.family,
-      };
-      bySession.set(rec.sessionId, sAgg);
-    }
-    addRecordToAgg(sAgg, rec);
-    if (rec.timestampMs > sAgg.lastTimestampMs) sAgg.lastTimestampMs = rec.timestampMs;
-    sAgg.modelCounts.set(rec.model, (sAgg.modelCounts.get(rec.model) || 0) + rec.processedTokens);
   }
 
   const activeSeriesIds = familyFilter ? [familyFilter] : families.map((f) => f.id);
-  const seriesMeta = FAMILIES.filter((f) => activeSeriesIds.includes(f.id));
+  const seriesMeta = families
+    .filter((f) => activeSeriesIds.includes(f.id))
+    .map(({ id, label, colorVar }) => ({ id, label, colorVar }));
 
   const timeline = slots.map((slot) => {
     const familyValues = {};
@@ -1793,7 +1489,6 @@ export function queryUsage(options = {}) {
       const entry = slot.byFamily[f.id];
       familyValues[f.id] = {
         processedTokens: entry ? entry.processedTokens : 0,
-        costUsd: entry ? roundUsd(entry.costUsd) : 0,
       };
     }
     return {
@@ -1802,89 +1497,15 @@ export function queryUsage(options = {}) {
       label: slot.label,
       shortLabel: slot.shortLabel,
       processedTokens: slot.processedTokens,
-      costUsd: roundUsd(slot.costUsd),
       records: slot.records,
       sessions: slot.sessions.size,
       byFamily: familyValues,
     };
   });
 
-  const models = [...byModel.values()]
-    .map((m) => {
-      const inputTotal =
-        m.uncachedInputTokens + m.cachedInputTokens + m.cacheCreationTokens;
-      return {
-        model: m.model,
-        family: m.family,
-        processedTokens: m.processedTokens,
-        uncachedInputTokens: m.uncachedInputTokens,
-        cachedInputTokens: m.cachedInputTokens,
-        cacheCreationTokens: m.cacheCreationTokens,
-        outputTokens: m.outputTokens,
-        reasoningTokens: m.reasoningTokens,
-        costUsd: roundUsd(m.costUsd),
-        cacheSavingsUsd: roundUsd(m.cacheSavingsUsd),
-        tokenShare: totalAgg.processedTokens > 0 ? m.processedTokens / totalAgg.processedTokens : 0,
-        costShare: totalAgg.costUsd > 0 ? m.costUsd / totalAgg.costUsd : 0,
-        cacheHitRate: inputTotal > 0 ? m.cachedInputTokens / inputTotal : 0,
-        records: m.records,
-        unpriced: m.unpricedRecords === m.records,
-        rate: m.rate,
-      };
-    })
-    .sort((a, b) => b.processedTokens - a.processedTokens || b.costUsd - a.costUsd);
-
-  const sessions = [...bySession.values()]
-    .map((s) => {
-      let topModel = '';
-      let topTok = -1;
-      for (const [mName, tok] of s.modelCounts) {
-        if (tok > topTok) {
-          topTok = tok;
-          topModel = mName;
-        }
-      }
-      return {
-        sessionId: s.sessionId,
-        title: s.title,
-        surface: s.surface,
-        workspaceLabel: s.workspaceLabel,
-        isSubagent: s.isSubagent,
-        topModel,
-        family: topModel ? classifyFamily(topModel) : 'other',
-        processedTokens: s.processedTokens,
-        costUsd: roundUsd(s.costUsd),
-        cacheSavingsUsd: roundUsd(s.cacheSavingsUsd),
-        tokenShare: totalAgg.processedTokens > 0 ? s.processedTokens / totalAgg.processedTokens : 0,
-        costShare: totalAgg.costUsd > 0 ? s.costUsd / totalAgg.costUsd : 0,
-        records: s.records,
-        lastTimestampMs: s.lastTimestampMs,
-      };
-    })
-    .sort((a, b) => b.processedTokens - a.processedTokens || b.lastTimestampMs - a.lastTimestampMs)
-    .slice(0, 60);
-
-  const timeRows = [...timeline]
-    .reverse()
-    .map((slot) => ({
-      key: slot.key,
-      label: slot.label,
-      processedTokens: slot.processedTokens,
-      costUsd: slot.costUsd,
-      tokenShare: totalAgg.processedTokens > 0 ? slot.processedTokens / totalAgg.processedTokens : 0,
-      costShare: totalAgg.costUsd > 0 ? slot.costUsd / totalAgg.costUsd : 0,
-      sessions: slot.sessions,
-      records: slot.records,
-    }));
-
-  const inputTotal =
-    totalAgg.uncachedInputTokens +
-    totalAgg.cachedInputTokens +
-    totalAgg.cacheCreationTokens;
-
   const etag = [
     period,
-    scope,
+    effectiveScope,
     familyFilter,
     currentConversationId,
     dayFmt.timeZone,
@@ -1894,8 +1515,6 @@ export function queryUsage(options = {}) {
     totalAgg.processedTokens,
     totalAgg.records,
     totalAgg.sessions.size,
-    roundUsd(totalAgg.costUsd),
-    liveRatesMeta.version,
     scopes.map((s) => `${s.id}:${s.label}`).join(','),
   ].join('|');
 
@@ -1904,16 +1523,11 @@ export function queryUsage(options = {}) {
     etag,
     period,
     resolution: isHourly ? 'hour' : 'day',
-    scope,
+    scope: effectiveScope,
     familyFilter,
     timeZone: dayFmt.timeZone,
     sinceDay,
     untilDay,
-    pricing: {
-      mode: 'standard-non-promo',
-      source: liveRatesMeta.source,
-      updatedAt: liveRatesMeta.updatedAt,
-    },
     scopes,
     families,
     series: seriesMeta,
@@ -1924,27 +1538,13 @@ export function queryUsage(options = {}) {
       cacheCreationTokens: totalAgg.cacheCreationTokens,
       outputTokens: totalAgg.outputTokens,
       reasoningTokens: totalAgg.reasoningTokens,
-      costUsd: roundUsd(totalAgg.costUsd),
-      cacheSavingsUsd: roundUsd(totalAgg.cacheSavingsUsd),
-      categoryCostUsd: {
-        input: roundUsd(totalAgg.catCost.input),
-        cacheRead: roundUsd(totalAgg.catCost.cacheRead),
-        cacheWrite: roundUsd(totalAgg.catCost.cacheWrite),
-        output: roundUsd(totalAgg.catCost.output),
-      },
-      cacheHitRate: inputTotal > 0 ? totalAgg.cachedInputTokens / inputTotal : 0,
+      cacheHitRate: computeCacheHitRate(totalAgg),
       sessions: totalAgg.sessions.size,
       rootSessions: totalAgg.rootSessions.size,
       subagentSessions: totalAgg.subagentSessions.size,
       records: totalAgg.records,
-      unpricedRecords: totalAgg.unpricedRecords,
     },
     timeline,
-    breakdown: {
-      models,
-      sessions,
-      timeRows,
-    },
     diagnostics: {
       scannedFiles: dbCache.size,
       errors: index.errorCount,

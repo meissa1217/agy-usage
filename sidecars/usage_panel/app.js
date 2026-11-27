@@ -17,21 +17,17 @@
   ];
 
   const storedPeriod = localStorage.getItem('usage_panel_period');
-  const storedMetric = localStorage.getItem('usage_panel_metric');
-  const storedTab = localStorage.getItem('usage_panel_tab');
-  const storedScope = localStorage.getItem('usage_panel_scope');
+  const fallbackConvId = new URLSearchParams(location.search).get('conversationId') || '';
+  const initialConvId = window.sidecar?.conversationId || fallbackConvId;
 
   const state = {
     etag: '',
     data: null,
-    period: ['24h', '7d', '30d', '90d'].includes(storedPeriod) ? storedPeriod : '7d',
-    metric: storedMetric === 'cost' ? 'cost' : 'tokens',
-    tab: ['model', 'session', 'time'].includes(storedTab) ? storedTab : 'model',
-    scope: storedScope && !storedScope.startsWith('workspace:') ? storedScope : 'all',
+    period: ['12h', '24h', '7d', '30d'].includes(storedPeriod) ? storedPeriod : '12h',
+    scope: initialConvId ? 'current' : 'all',
     family: '',
-    expandedModels: new Set(),
     hoverIdx: null,
-    fallbackConvId: new URLSearchParams(location.search).get('conversationId') || '',
+    fallbackConvId,
     timeZone: Intl.DateTimeFormat().resolvedOptions().timeZone || 'UTC',
     timer: null,
   };
@@ -45,19 +41,36 @@
     probe.remove();
     const nums = (c.match(/[\d.]+/g) || []).map(Number);
     if (nums.length < 3) return;
-    const scale = c.startsWith('color(') ? 1 : 255;
-    const [r, g, b] = nums.slice(0, 3).map((v) => v / scale);
-    const lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    let lum;
+    if (c.startsWith('oklch(') || c.startsWith('oklab(')) {
+      const pct = /^okl(?:ch|ab)\(\s*[\d.]+%/.test(c);
+      lum = pct ? nums[0] / 100 : nums[0];
+    } else if (c.startsWith('lch(') || c.startsWith('lab(')) {
+      lum = nums[0] / 100;
+    } else {
+      const scale = c.startsWith('color(') ? 1 : 255;
+      const [r, g, b] = nums.slice(0, 3).map((v) => v / scale);
+      lum = 0.2126 * r + 0.7152 * g + 0.0722 * b;
+    }
     const theme = lum < 0.5 ? 'dark' : 'light';
     if (document.documentElement.dataset.theme !== theme) {
       document.documentElement.dataset.theme = theme;
     }
   }
   syncScheme();
+  requestAnimationFrame(syncScheme);
+  window.addEventListener('load', syncScheme);
+  window.matchMedia?.('(prefers-color-scheme: dark)')?.addEventListener?.('change', syncScheme);
   new MutationObserver(syncScheme).observe(document.documentElement, {
     attributes: true,
-    attributeFilter: ['style'],
+    attributeFilter: ['style', 'class'],
   });
+  if (document.head) {
+    new MutationObserver(syncScheme).observe(document.head, {
+      childList: true,
+      subtree: true,
+    });
+  }
 
   // ---------- Formatters ----------
   const esc = (s) =>
@@ -86,17 +99,6 @@
     return String(Math.round(v));
   }
 
-  function fmtUsd(n) {
-    const v = Number(n) || 0;
-    if (v > 0 && v < 0.01) return `$${v.toFixed(4)}`;
-    return new Intl.NumberFormat('en-US', {
-      style: 'currency',
-      currency: 'USD',
-      minimumFractionDigits: 2,
-      maximumFractionDigits: 2,
-    }).format(v);
-  }
-
   function fmtShare(ratio) {
     const pct = (Number(ratio) || 0) * 100;
     if (pct > 0 && pct < 0.1) return '<0.1%';
@@ -109,8 +111,8 @@
   }
 
   // ---------- Smooth Monotone Cubic Spline SVG Chart ----------
-  function niceAxisMax(rawMax, isCost) {
-    if (!(rawMax > 0)) return isCost ? 1 : 1000;
+  function niceAxisMax(rawMax) {
+    if (!(rawMax > 0)) return 1000;
     const targetTicks = 4;
     const rawStep = rawMax / targetTicks;
     const pow10 = Math.pow(10, Math.floor(Math.log10(rawStep)));
@@ -196,16 +198,11 @@
   function renderChart(snap) {
     const svg = $('area-chart');
     const stage = $('chart-stage');
-    const isCost = state.metric === 'cost';
     const isHourly = snap.resolution === 'hour';
 
-    $('chart-title').textContent = isCost
-      ? isHourly
-        ? 'Hourly API cost'
-        : 'Daily API cost'
-      : isHourly
-        ? 'Hourly processed tokens'
-        : 'Daily processed tokens';
+    $('chart-title').textContent = isHourly
+      ? 'Hourly processed tokens'
+      : 'Daily processed tokens';
 
     const soloBtn = $('solo-reset-btn');
     if (state.family) {
@@ -236,11 +233,11 @@
     for (const slot of timeline) {
       for (const s of series) {
         const entry = slot.byFamily?.[s.id];
-        const v = entry ? (isCost ? entry.costUsd : entry.processedTokens) : 0;
+        const v = entry ? entry.processedTokens : 0;
         if (v > maxSeriesVal) maxSeriesVal = v;
       }
     }
-    const maxY = niceAxisMax(maxSeriesVal, isCost);
+    const maxY = niceAxisMax(maxSeriesVal);
 
     const xAt = (i) =>
       timeline.length === 1
@@ -250,11 +247,13 @@
 
     let parts = [];
 
+    const gradId = (id) => `grad-${String(id || 'other').replace(/[^a-zA-Z0-9_-]/g, '_')}`;
+
     // Defs gradients per series
     parts.push('<defs>');
     for (const s of series) {
       parts.push(
-        `<linearGradient id="grad-${esc(s.id)}" x1="0" y1="0" x2="0" y2="1">` +
+        `<linearGradient id="${gradId(s.id)}" x1="0" y1="0" x2="0" y2="1">` +
           `<stop offset="0%" stop-color="var(${esc(s.colorVar)})" stop-opacity="0.22"/>` +
           `<stop offset="100%" stop-color="var(${esc(s.colorVar)})" stop-opacity="0.01"/>` +
           '</linearGradient>'
@@ -270,7 +269,7 @@
       parts.push(
         `<line class="chart-grid-line" x1="${pad.left}" y1="${y}" x2="${W - pad.right}" y2="${y}"/>`
       );
-      const label = val === 0 ? '0' : isCost ? fmtUsd(val) : fmtTokens(val);
+      const label = val === 0 ? '0' : fmtTokens(val);
       parts.push(
         `<text class="chart-axis-text" x="${pad.left - 7}" y="${Number(y) + 3}" text-anchor="end">${esc(label)}</text>`
       );
@@ -300,7 +299,7 @@
     for (const s of orderedSeries) {
       const pts = timeline.map((slot, idx) => {
         const entry = slot.byFamily?.[s.id];
-        const v = entry ? (isCost ? entry.costUsd : entry.processedTokens) : 0;
+        const v = entry ? entry.processedTokens : 0;
         return { x: xAt(idx), y: yAt(v) };
       });
       const linePath = buildMonotoneSpline(pts);
@@ -309,7 +308,7 @@
           ? `${linePath} L ${pts[pts.length - 1].x.toFixed(2)} ${baseY} L ${pts[0].x.toFixed(2)} ${baseY} Z`
           : '';
       if (areaPath) {
-        parts.push(`<path d="${areaPath}" fill="url(#grad-${esc(s.id)})"/>`);
+        parts.push(`<path d="${areaPath}" fill="url(#${gradId(s.id)})"/>`);
       }
       if (linePath) {
         parts.push(
@@ -327,7 +326,7 @@
       );
       for (const s of series) {
         const entry = timeline[idx].byFamily?.[s.id];
-        const v = entry ? (isCost ? entry.costUsd : entry.processedTokens) : 0;
+        const v = entry ? entry.processedTokens : 0;
         if (v > 0) {
           parts.push(
             `<circle cx="${hx}" cy="${yAt(v).toFixed(2)}" r="3.2" fill="var(${esc(s.colorVar)})" stroke="var(--u-surface)" stroke-width="1.5"/>`
@@ -352,12 +351,11 @@
     }
 
     const slot = timeline[idx];
-    const isCost = state.metric === 'cost';
-    const totalVal = isCost ? fmtUsd(slot.costUsd) : fmtTokens(slot.processedTokens);
+    const totalVal = fmtTokens(slot.processedTokens);
     const activeFamilies = (snap.series || [])
       .map((s) => {
         const entry = slot.byFamily?.[s.id];
-        const val = entry ? (isCost ? entry.costUsd : entry.processedTokens) : 0;
+        const val = entry ? entry.processedTokens : 0;
         return { ...s, val };
       })
       .filter((r) => r.val > 0)
@@ -369,7 +367,7 @@
             (r) =>
               `<div class="tt-row">` +
               `<span class="tt-name"><span class="tt-dot" style="background:var(${esc(r.colorVar)})"></span>${esc(r.label)}</span>` +
-              `<span class="tt-val num">${esc(isCost ? fmtUsd(r.val) : fmtTokens(r.val))}</span>` +
+              `<span class="tt-val num">${esc(fmtTokens(r.val))}</span>` +
               `</div>`
           )
           .join('')
@@ -391,13 +389,52 @@
     tip.style.left = `${Math.round(leftPx)}px`;
   }
 
+  // ---------- Scope Dropdown ----------
+  function isScopeMenuOpen() {
+    return !$('scope-menu').classList.contains('hidden');
+  }
+
+  function setScopeMenuOpen(open) {
+    const menu = $('scope-menu');
+    const trigger = $('scope-trigger');
+    menu.classList.toggle('hidden', !open);
+    trigger.setAttribute('aria-expanded', String(open));
+    if (open) {
+      const selected = menu.querySelector('.scope-option.selected');
+      selected?.scrollIntoView?.({ block: 'nearest' });
+    }
+  }
+
+  function updateScopeSelectionUI() {
+    const menu = $('scope-menu');
+    const labelEl = $('scope-label');
+    let activeLabel = 'All usage';
+    menu.querySelectorAll('.scope-option').forEach((btn) => {
+      const selected = btn.dataset.scopeOption === state.scope;
+      btn.classList.toggle('selected', selected);
+      btn.setAttribute('aria-selected', String(selected));
+      if (selected) activeLabel = btn.dataset.scopeLabel || activeLabel;
+    });
+    labelEl.textContent = activeLabel;
+  }
+
+  function selectScope(nextScope) {
+    const target = nextScope || 'all';
+    setScopeMenuOpen(false);
+    if (state.scope === target) return;
+    state.scope = target;
+    updateScopeSelectionUI();
+    state.family = '';
+    state.etag = '';
+    poll(true);
+  }
+
   // ---------- Section Renderers ----------
   function renderToolbar(snap) {
-    const sel = $('scope-select');
+    const menu = $('scope-menu');
     const scopes = [...(snap.scopes || [{ id: 'all', label: 'All usage', tokens: 0 }])];
     if (state.scope && state.scope !== 'all' && !scopes.some((s) => s.id === state.scope)) {
       state.scope = 'all';
-      localStorage.setItem('usage_panel_scope', 'all');
       if (snap.scope && snap.scope !== 'all') {
         state.etag = '';
         queueMicrotask(() => poll(true));
@@ -405,32 +442,25 @@
     }
 
     const sig = scopes.map((s) => `${s.id}:${s.label}`).join('|');
-    if (sel.dataset.sig !== sig) {
-      sel.dataset.sig = sig;
-      sel.innerHTML = scopes
-        .map((s) => `<option value="${esc(s.id)}">${esc(s.label)}</option>`)
+    if (menu.dataset.sig !== sig) {
+      menu.dataset.sig = sig;
+      menu.innerHTML = scopes
+        .map(
+          (s) =>
+            `<button type="button" class="scope-option" role="option" aria-selected="false" data-scope-option="${esc(s.id)}" data-scope-label="${esc(s.label)}">` +
+            `<span class="scope-option-label">${esc(s.label)}</span>` +
+            `<svg class="scope-option-check" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true"><path d="M2.2 6.2 4.8 8.8 9.8 3.4" fill="none" stroke="currentColor" stroke-width="1.6" stroke-linecap="round" stroke-linejoin="round"/></svg>` +
+            `</button>`
+        )
         .join('');
     }
-    if (sel.value !== state.scope) {
-      sel.value = scopes.some((s) => s.id === state.scope) ? state.scope : 'all';
-      if (sel.value !== state.scope) state.scope = sel.value;
+    if (!scopes.some((s) => s.id === state.scope)) {
+      state.scope = 'all';
     }
+    updateScopeSelectionUI();
 
     document.querySelectorAll('[data-period]').forEach((btn) => {
       const on = btn.dataset.period === state.period;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-pressed', String(on));
-    });
-
-    document.querySelectorAll('[data-metric]').forEach((btn) => {
-      const on = btn.dataset.metric === state.metric;
-      btn.classList.toggle('on', on);
-      btn.setAttribute('aria-pressed', String(on));
-    });
-
-    $('time-tab-btn').textContent = state.period === '24h' ? 'Hour' : 'Day';
-    document.querySelectorAll('[data-tab]').forEach((btn) => {
-      const on = btn.dataset.tab === state.tab;
       btn.classList.toggle('on', on);
       btn.setAttribute('aria-pressed', String(on));
     });
@@ -438,9 +468,8 @@
 
   function renderHeroAndFamilies(snap) {
     const t = snap.totals;
-    const isCost = state.metric === 'cost';
 
-    $('hero-value').textContent = isCost ? fmtUsd(t.costUsd) : fmtTokens(t.processedTokens);
+    $('hero-value').textContent = fmtTokens(t.processedTokens);
     const parts = [fmtCount(t.sessions, 'session', 'sessions')];
     if (t.subagentSessions > 0) {
       parts.push(fmtCount(t.subagentSessions, 'subagent', 'subagents'));
@@ -458,17 +487,15 @@
       .map((f) => {
         const isActive = state.family === f.id;
         const isDimmed = Boolean(state.family && state.family !== f.id);
-        const primary = isCost ? fmtUsd(f.costUsd) : fmtTokens(f.processedTokens);
+        const primary = fmtTokens(f.processedTokens);
         const sessLabel = fmtCount(f.sessions, 'session', 'sessions');
-        const secondary = isCost
-          ? `${sessLabel} · ${fmtShare(f.costShare)} of cost · ${fmtTokens(f.processedTokens)}`
-          : `${sessLabel} · ${fmtShare(f.tokenShare)} of tokens · ${fmtUsd(f.costUsd)}`;
+        const secondary = `${sessLabel} · ${fmtShare(f.tokenShare)} of tokens · ${fmtShare(f.cacheHitRate)} cache`;
         return (
           `<button type="button" class="family-row${isActive ? ' active' : ''}${isDimmed ? ' dimmed' : ''}" data-family="${esc(f.id)}" aria-pressed="${isActive}">` +
             `<div class="family-top">` +
               `<span class="family-id">` +
                 `<span class="family-dot" style="background:var(${esc(f.colorVar)})"></span>` +
-                `<span class="family-name">${esc(f.label)}</span>` +
+                `<span class="family-name" title="${esc(f.label)}">${esc(f.label)}</span>` +
               `</span>` +
               `<span class="family-val num">${esc(primary)}</span>` +
             `</div>` +
@@ -481,24 +508,21 @@
 
   function renderTotalsAndComposition(snap) {
     const t = snap.totals;
-    const isCost = state.metric === 'cost';
 
     $('tot-processed').textContent = fmtTokens(t.processedTokens);
     $('tot-cached').textContent = fmtTokens(t.cachedInputTokens);
     $('tot-cache-rate').textContent = fmtShare(t.cacheHitRate);
     $('tot-uncached').textContent = fmtTokens(t.uncachedInputTokens);
     $('tot-output').textContent = fmtTokens(t.outputTokens);
-    $('tot-savings').textContent = fmtUsd(t.cacheSavingsUsd);
 
-    $('type-heading').textContent = isCost ? 'Cost by type' : 'Tokens by type';
+    $('type-heading').textContent = 'Tokens by type';
 
-    const catCost = t.categoryCostUsd || { input: 0, cacheRead: 0, cacheWrite: 0, output: 0 };
-    const totalDenom = isCost ? t.costUsd : t.processedTokens;
+    const totalDenom = t.processedTokens;
 
-    const visibleSegs = TYPE_SEGMENTS.map((seg) => {
-      const val = isCost ? (catCost[seg.key] || 0) : (t[seg.tokenKey] || 0);
-      return { ...seg, val };
-    }).filter((seg) => seg.val > 0 || seg.key !== 'cacheWrite');
+    const visibleSegs = TYPE_SEGMENTS.map((seg) => ({
+      ...seg,
+      val: t[seg.tokenKey] || 0,
+    })).filter((seg) => seg.val > 0 || seg.key !== 'cacheWrite');
 
     $('type-bar').innerHTML =
       totalDenom > 0
@@ -506,7 +530,7 @@
             .filter((s) => s.val > 0)
             .map((s) => {
               const pct = Math.max(0.5, (s.val / totalDenom) * 100);
-              return `<span class="type-seg" style="width:${pct.toFixed(2)}%;background:${s.color}" title="${esc(s.label)}: ${esc(isCost ? fmtUsd(s.val) : fmtTokens(s.val))}"></span>`;
+              return `<span class="type-seg" style="width:${pct.toFixed(2)}%;background:${s.color}" title="${esc(s.label)}: ${esc(fmtTokens(s.val))}"></span>`;
             })
             .join('')
         : '';
@@ -517,147 +541,10 @@
           `<span class="legend-item">` +
             `<span class="legend-swatch" style="background:${s.color}"></span>` +
             `<span>${esc(s.label)}</span>` +
-            `<span class="legend-val num">${esc(isCost ? fmtUsd(s.val) : fmtTokens(s.val))}</span>` +
+            `<span class="legend-val num">${esc(fmtTokens(s.val))}</span>` +
           `</span>`
       )
       .join('');
-  }
-
-  function renderBreakdown(snap) {
-    const isCost = state.metric === 'cost';
-    const isHourly = snap.resolution === 'hour';
-    const bd = snap.breakdown || {};
-    const body = $('breakdown-body');
-
-    if (state.tab === 'model') {
-      $('col-primary').textContent = 'Model';
-      const rows = bd.models || [];
-      const maxMetric = Math.max(
-        1e-9,
-        ...rows.map((r) => (isCost && r.costUsd > 0 ? r.costUsd : r.processedTokens))
-      );
-
-      body.innerHTML = rows
-        .map((m, idx) => {
-          const share = isCost && snap.totals.costUsd > 0 ? m.costShare : m.tokenShare;
-          const barVal = isCost && m.costUsd > 0 ? m.costUsd : m.processedTokens;
-          const barPct = Math.min(100, Math.max(2, (barVal / maxMetric) * 100));
-          const expanded = state.expandedModels.has(m.model);
-          const colorVar =
-            (snap.families || []).find((f) => f.id === m.family)?.colorVar || '--f-other';
-          const costCell = m.unpriced ? 'Unpriced' : fmtUsd(m.costUsd);
-          const rateTxt = m.rate
-            ? `$${m.rate.inPerM}/$${m.rate.outPerM} per 1M`
-            : 'No rate table entry';
-
-          let html =
-            `<tr class="bd-row clickable" data-model="${esc(m.model)}" aria-expanded="${expanded}">` +
-              `<td class="col-rank num">${idx + 1}</td>` +
-              `<td>` +
-                `<div class="primary-cell">` +
-                  `<div class="primary-title-row">` +
-                    `<span class="primary-name mono">${esc(m.model)}</span>` +
-                  `</div>` +
-                  `<div class="share-bar-bg"><div class="share-bar-fill" style="width:${barPct.toFixed(1)}%;background:var(${esc(colorVar)})"></div></div>` +
-                `</div>` +
-              `</td>` +
-              `<td class="col-num num ${isCost ? 'col-strong' : 'col-muted'}">${esc(costCell)}</td>` +
-              `<td class="col-num num col-muted">${esc(fmtShare(share))}</td>` +
-              `<td class="col-num num ${!isCost ? 'col-strong' : 'col-muted'}">${esc(fmtTokens(m.processedTokens))}</td>` +
-            `</tr>`;
-
-          if (expanded) {
-            html +=
-              `<tr class="bd-detail"><td colspan="5">` +
-                `<div class="detail-grid num">` +
-                  `<span class="detail-kv"><span>Uncached</span><strong>${esc(fmtTokens(m.uncachedInputTokens))}</strong></span>` +
-                  `<span class="detail-kv"><span>Cache read</span><strong>${esc(fmtTokens(m.cachedInputTokens))}</strong></span>` +
-                  (m.cacheCreationTokens > 0
-                    ? `<span class="detail-kv"><span>Cache write</span><strong>${esc(fmtTokens(m.cacheCreationTokens))}</strong></span>`
-                    : '') +
-                  `<span class="detail-kv"><span>Output</span><strong>${esc(fmtTokens(m.outputTokens))}</strong></span>` +
-                  (m.reasoningTokens > 0
-                    ? `<span class="detail-kv"><span>Reasoning</span><strong>${esc(fmtTokens(m.reasoningTokens))}</strong></span>`
-                    : '') +
-                  `<span class="detail-kv"><span>Cache hit</span><strong>${esc(fmtShare(m.cacheHitRate))}</strong></span>` +
-                  `<span class="detail-kv"><span>Cache saved</span><strong>${esc(fmtUsd(m.cacheSavingsUsd))}</strong></span>` +
-                  `<span class="detail-kv"><span>Requests</span><strong>${m.records.toLocaleString('en-US')}</strong></span>` +
-                  `<span class="detail-kv"><span>Rate</span><strong>${esc(rateTxt)}</strong></span>` +
-                `</div>` +
-              `</td></tr>`;
-          }
-          return html;
-        })
-        .join('');
-    } else if (state.tab === 'session') {
-      $('col-primary').textContent = 'Session';
-      const rows = bd.sessions || [];
-      const maxMetric = Math.max(
-        1e-9,
-        ...rows.map((r) => (isCost && r.costUsd > 0 ? r.costUsd : r.processedTokens))
-      );
-
-      body.innerHTML = rows
-        .map((s, idx) => {
-          const share = isCost && snap.totals.costUsd > 0 ? s.costShare : s.tokenShare;
-          const barVal = isCost && s.costUsd > 0 ? s.costUsd : s.processedTokens;
-          const barPct = Math.min(100, Math.max(2, (barVal / maxMetric) * 100));
-          const colorVar =
-            (snap.families || []).find((f) => f.id === s.family)?.colorVar || '--u-primary';
-          const metaParts = [s.workspaceLabel, s.surface === 'cli' ? 'CLI' : s.surface === 'ide' ? 'IDE' : ''].filter(Boolean);
-          if (s.topModel) metaParts.push(s.topModel);
-
-          return (
-            `<tr class="bd-row clickable" data-session="${esc(s.sessionId)}" title="Open conversation ${esc(s.title)}">` +
-              `<td class="col-rank num">${idx + 1}</td>` +
-              `<td>` +
-                `<div class="primary-cell">` +
-                  `<div class="primary-title-row">` +
-                    `<span class="primary-name">${esc(s.title)}</span>` +
-                  `</div>` +
-                  (metaParts.length
-                    ? `<span class="primary-meta">${esc(metaParts.join(' · '))}</span>`
-                    : '') +
-                  `<div class="share-bar-bg"><div class="share-bar-fill" style="width:${barPct.toFixed(1)}%;background:var(${esc(colorVar)})"></div></div>` +
-                `</div>` +
-              `</td>` +
-              `<td class="col-num num ${isCost ? 'col-strong' : 'col-muted'}">${esc(fmtUsd(s.costUsd))}</td>` +
-              `<td class="col-num num col-muted">${esc(fmtShare(share))}</td>` +
-              `<td class="col-num num ${!isCost ? 'col-strong' : 'col-muted'}">${esc(fmtTokens(s.processedTokens))}</td>` +
-            `</tr>`
-          );
-        })
-        .join('');
-    } else {
-      $('col-primary').textContent = isHourly ? 'Hour' : 'Day';
-      const rows = (bd.timeRows || []).filter((r) => r.records > 0);
-      const maxMetric = Math.max(
-        1e-9,
-        ...rows.map((r) => (isCost && r.costUsd > 0 ? r.costUsd : r.processedTokens))
-      );
-
-      body.innerHTML = rows
-        .map((r, idx) => {
-          const share = isCost && snap.totals.costUsd > 0 ? r.costShare : r.tokenShare;
-          const barVal = isCost && r.costUsd > 0 ? r.costUsd : r.processedTokens;
-          const barPct = Math.min(100, Math.max(2, (barVal / maxMetric) * 100));
-          return (
-            `<tr class="bd-row">` +
-              `<td class="col-rank num">${idx + 1}</td>` +
-              `<td>` +
-                `<div class="primary-cell">` +
-                  `<span class="primary-name num">${esc(r.label)}</span>` +
-                  `<div class="share-bar-bg"><div class="share-bar-fill" style="width:${barPct.toFixed(1)}%;background:var(--u-primary)"></div></div>` +
-                `</div>` +
-              `</td>` +
-              `<td class="col-num num ${isCost ? 'col-strong' : 'col-muted'}">${esc(fmtUsd(r.costUsd))}</td>` +
-              `<td class="col-num num col-muted">${esc(fmtShare(share))}</td>` +
-              `<td class="col-num num ${!isCost ? 'col-strong' : 'col-muted'}">${esc(fmtTokens(r.processedTokens))}</td>` +
-            `</tr>`
-          );
-        })
-        .join('');
-    }
   }
 
   function render(snap) {
@@ -676,7 +563,6 @@
     renderHeroAndFamilies(snap);
     renderChart(snap);
     renderTotalsAndComposition(snap);
-    renderBreakdown(snap);
   }
 
   // ---------- Polling ----------
@@ -713,15 +599,57 @@
   }
 
   // ---------- Interactions ----------
-  $('scope-select').addEventListener('change', (e) => {
-    state.scope = e.target.value || 'all';
-    localStorage.setItem('usage_panel_scope', state.scope);
-    state.family = '';
-    state.etag = '';
-    poll(true);
+  $('scope-trigger').addEventListener('click', (e) => {
+    e.stopPropagation();
+    setScopeMenuOpen(!isScopeMenuOpen());
+  });
+
+  $('scope-trigger').addEventListener('keydown', (e) => {
+    if (e.key === 'ArrowDown' || e.key === 'ArrowUp') {
+      e.preventDefault();
+      setScopeMenuOpen(true);
+      const opts = [...$('scope-menu').querySelectorAll('.scope-option')];
+      if (!opts.length) return;
+      const idx = Math.max(0, opts.findIndex((o) => o.classList.contains('selected')));
+      opts[idx]?.focus();
+    }
+  });
+
+  $('scope-menu').addEventListener('keydown', (e) => {
+    const opts = [...$('scope-menu').querySelectorAll('.scope-option')];
+    const idx = opts.indexOf(document.activeElement);
+    if (e.key === 'ArrowDown') {
+      e.preventDefault();
+      opts[(idx + 1 + opts.length) % opts.length]?.focus();
+    } else if (e.key === 'ArrowUp') {
+      e.preventDefault();
+      opts[(idx - 1 + opts.length) % opts.length]?.focus();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      opts[0]?.focus();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      opts[opts.length - 1]?.focus();
+    }
+  });
+
+  document.addEventListener('keydown', (e) => {
+    if (e.key === 'Escape' && isScopeMenuOpen()) {
+      setScopeMenuOpen(false);
+      $('scope-trigger').focus();
+    }
   });
 
   document.addEventListener('click', (e) => {
+    const scopeOpt = e.target.closest('[data-scope-option]');
+    if (scopeOpt) {
+      selectScope(scopeOpt.dataset.scopeOption);
+      return;
+    }
+    if (isScopeMenuOpen() && !e.target.closest('#scope-wrap')) {
+      setScopeMenuOpen(false);
+    }
+
     const periodBtn = e.target.closest('[data-period]');
     if (periodBtn) {
       state.period = periodBtn.dataset.period;
@@ -729,25 +657,6 @@
       state.hoverIdx = null;
       state.etag = '';
       poll(true);
-      return;
-    }
-
-    const metricBtn = e.target.closest('[data-metric]');
-    if (metricBtn) {
-      state.metric = metricBtn.dataset.metric;
-      localStorage.setItem('usage_panel_metric', state.metric);
-      if (state.data) render(state.data);
-      return;
-    }
-
-    const tabBtn = e.target.closest('[data-tab]');
-    if (tabBtn) {
-      state.tab = tabBtn.dataset.tab;
-      localStorage.setItem('usage_panel_tab', state.tab);
-      if (state.data) {
-        renderToolbar(state.data);
-        renderBreakdown(state.data);
-      }
       return;
     }
 
@@ -765,23 +674,6 @@
       state.etag = '';
       poll(true);
       return;
-    }
-
-    const modelRow = e.target.closest('[data-model]');
-    if (modelRow) {
-      const m = modelRow.dataset.model;
-      if (state.expandedModels.has(m)) state.expandedModels.delete(m);
-      else state.expandedModels.add(m);
-      if (state.data) renderBreakdown(state.data);
-      return;
-    }
-
-    const sessRow = e.target.closest('[data-session]');
-    if (sessRow) {
-      const cid = sessRow.dataset.session;
-      if (cid && window.sidecar?.ui?.toggleConversation) {
-        window.sidecar.ui.toggleConversation(cid, { focus: true });
-      }
     }
   });
 

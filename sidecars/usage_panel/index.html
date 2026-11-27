@@ -36,26 +36,30 @@
 
   <div id="panel" class="panel hidden" data-testid="usage-panel">
     <header class="toolbar" aria-label="Usage filters">
-      <label class="scope-wrap" title="Filter usage by Antigravity project or scope">
-        <select id="scope-select" class="scope-select" aria-label="Scope">
-          <option value="all">All usage</option>
-        </select>
-        <svg class="scope-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
-          <path d="M3 4.5 6 7.5 9 4.5"/>
-        </svg>
-      </label>
+      <div id="scope-wrap" class="scope-wrap" title="Filter usage by Antigravity project or scope">
+        <button
+          type="button"
+          id="scope-trigger"
+          class="scope-select"
+          aria-label="Scope"
+          aria-haspopup="listbox"
+          aria-expanded="false"
+          aria-controls="scope-menu"
+        >
+          <span id="scope-label" class="scope-label">All usage</span>
+          <svg class="scope-chev" width="12" height="12" viewBox="0 0 12 12" aria-hidden="true">
+            <path d="M3 4.5 6 7.5 9 4.5"/>
+          </svg>
+        </button>
+        <div id="scope-menu" class="scope-menu hidden" role="listbox" aria-label="Scope options"></div>
+      </div>
 
       <div class="toolbar-right">
         <div class="segmented" role="group" aria-label="Time window">
+          <button type="button" class="seg-btn on" data-period="12h">12h</button>
           <button type="button" class="seg-btn" data-period="24h">24h</button>
-          <button type="button" class="seg-btn on" data-period="7d">7d</button>
+          <button type="button" class="seg-btn" data-period="7d">7d</button>
           <button type="button" class="seg-btn" data-period="30d">30d</button>
-          <button type="button" class="seg-btn" data-period="90d">90d</button>
-        </div>
-
-        <div class="segmented" role="group" aria-label="Primary metric">
-          <button type="button" class="seg-btn on" data-metric="tokens">Tokens</button>
-          <button type="button" class="seg-btn" data-metric="cost">Cost</button>
         </div>
       </div>
     </header>
@@ -109,45 +113,14 @@
             <span class="total-label">Output</span>
             <span id="tot-output" class="total-val num">0</span>
           </div>
-          <div class="total-cell">
-            <span class="total-label">Cache savings</span>
-            <span id="tot-savings" class="total-val num savings">$0.00</span>
-          </div>
         </div>
       </section>
 
-      <!-- Tokens / Cost by Type -->
+      <!-- Tokens by Type -->
       <section class="section-block" aria-labelledby="type-heading">
         <h2 id="type-heading" class="sec-heading">Tokens by type</h2>
         <div id="type-bar" class="type-bar" role="img" aria-label="Token composition by type"></div>
         <div id="type-legend" class="type-legend"></div>
-      </section>
-
-      <!-- Breakdown Table -->
-      <section class="section-block" aria-labelledby="breakdown-heading">
-        <div class="breakdown-head">
-          <h2 id="breakdown-heading" class="sec-heading">Breakdown</h2>
-          <div class="segmented" role="group" aria-label="Breakdown grouping">
-            <button type="button" class="seg-btn on" data-tab="model">Model</button>
-            <button type="button" class="seg-btn" data-tab="session">Session</button>
-            <button type="button" id="time-tab-btn" class="seg-btn" data-tab="time">Day</button>
-          </div>
-        </div>
-
-        <div class="table-wrap">
-          <table class="breakdown-table">
-            <thead>
-              <tr>
-                <th class="col-rank" scope="col">#</th>
-                <th id="col-primary" class="col-primary" scope="col">Model</th>
-                <th class="col-num" scope="col">Cost</th>
-                <th class="col-num" scope="col">Share</th>
-                <th class="col-num" scope="col">Tokens</th>
-              </tr>
-            </thead>
-            <tbody id="breakdown-body"></tbody>
-          </table>
-        </div>
       </section>
     </div>
 
