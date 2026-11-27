@@ -3,7 +3,7 @@
   "args": ["main.mjs"],
   "restart_policy": "always",
   "display_name": "Usage",
-  "description": "Token volume, API-equivalent cost, prompt cache savings, and model/session breakdown across Antigravity.",
+  "description": "Offline token volume, prompt cache hit rate, and model or scope usage trends across Antigravity.",
   "has_web_ui": true,
   "agent_permissions": {
     "allows_user_interactions": false

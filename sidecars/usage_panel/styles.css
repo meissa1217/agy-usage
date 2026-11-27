@@ -87,8 +87,7 @@ html, body {
 }
 
 .hidden { display: none !important; }
-button, select { font: inherit; color: inherit; }
-button { cursor: pointer; }
+button { font: inherit; color: inherit; cursor: pointer; }
 :focus { outline: none; }
 :focus-visible { outline: 2px solid var(--u-ring); outline-offset: 2px; }
 ::selection { background: color-mix(in srgb, var(--u-primary) 26%, transparent); }
@@ -373,12 +372,6 @@ button { cursor: pointer; }
   white-space: nowrap;
   overflow: hidden;
   text-overflow: ellipsis;
-}
-.family-sess {
-  font-size: 11px;
-  color: var(--u-fg-muted);
-  white-space: nowrap;
-  flex-shrink: 0;
 }
 .family-val {
   font-size: 12.5px;

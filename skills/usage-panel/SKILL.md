@@ -1,11 +1,11 @@
 ---
 name: usage-panel
-description: Open the native Usage side-pane panel to inspect token volume, API-equivalent cost, prompt cache savings, and model, session, or daily breakdowns across Antigravity. Use when the user asks to open the Usage panel or inspect token and cost analytics.
+description: Open the native Usage side-pane panel to inspect processed token volume, prompt cache hit rates, and per-model or per-scope usage trends across Antigravity. Use when the user asks to open the Usage panel or inspect token analytics.
 ---
 
 # Usage panel
 
-Open or guide the user to the **Usage** side-pane panel (`usage/usage_panel`). Note that `/usage` in the CLI remains Antigravity's built-in quota command; this panel complements it with full token, cache, and API-equivalent cost telemetry across conversations.
+Open or guide the user to the **Usage** side-pane panel (`usage/usage_panel`). Note that `/usage` in the CLI remains Antigravity's built-in quota command; this panel complements it with local processed-token and prompt-cache telemetry across conversations.
 
 ## Instructions
 

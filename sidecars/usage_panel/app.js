@@ -1,12 +1,10 @@
 /**
  * Usage Panel frontend.
  * Polls /api/usage with ETag caching, renders responsive multi-series smooth area
- * charts via monotone cubic splines, syncs host theme tokens, and navigates
- * directly to Antigravity conversations from Session breakdown rows.
+ * charts via monotone cubic splines, and syncs host theme tokens.
  */
 (() => {
   const POLL_MS = 3000;
-  const SVG_NS = 'http://www.w3.org/2000/svg';
   const $ = (id) => document.getElementById(id);
 
   const TYPE_SEGMENTS = [

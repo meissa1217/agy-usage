@@ -13,7 +13,6 @@ import { homedir } from 'node:os';
 import { basename, dirname, join, resolve } from 'node:path';
 
 const HOUR_MS = 3600000;
-const DAY_MS = 86400000;
 const QUARTER_HOUR_MS = 900000;
 const UUID_RE = /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i;
 const PROJECTS_TTL_MS = 30000;
@@ -80,16 +79,6 @@ export const MODEL_IDS = {
   1669: 'gemini-flash-worker-agy',
   1681: 'gemini-pro-orchestrator-argon',
 };
-
-export const FAMILIES = [
-  { id: 'carbon', label: 'Gemini 4 Carbon', colorVar: '--f-carbon' },
-  { id: 'argon', label: 'Gemini 4 Argon', colorVar: '--f-argon' },
-  { id: 'hydrogen', label: 'Gemini 4 Hydrogen', colorVar: '--f-hydrogen' },
-  { id: 'neon', label: 'Gemini 4 Neon', colorVar: '--f-neon' },
-  { id: 'flash', label: 'Gemini Flash', colorVar: '--f-flash' },
-  { id: 'claude', label: 'Claude', colorVar: '--f-claude' },
-  { id: 'other', label: 'Other', colorVar: '--f-other' },
-];
 
 const FAMILY_PALETTE = [
   '--f-carbon',
@@ -210,7 +199,7 @@ function toBytes(raw) {
 }
 
 // ---------------------------------------------------------------------------
-// Model Normalization, Classification & Rate Resolution
+// Model Normalization & Classification
 // ---------------------------------------------------------------------------
 
 export function normalizeModelSlug(rawName) {
@@ -478,7 +467,6 @@ function readConversationDb(dbPath, sessionId, surface, fallbackTimestampMs) {
             timestampQuality: entry.timestampMs !== null ? 2 : trajectoryTimestampMs !== null ? 1 : 0,
             totals,
             keys,
-            dedupeKey: keys[0] ?? `${sessionId}:${source}:${i}:${u}`,
           });
         }
       }
@@ -797,8 +785,8 @@ function readSummariesForRoot(rootDir, surface) {
     db = new DatabaseSync(dbPath, { readOnly: true });
     const rows = db
       .prepare(
-        `SELECT conversation_id, title, workspace_uris, project_id, agent_name,
-                parent_conversation_id, nesting_depth, last_modified_time
+        `SELECT conversation_id, workspace_uris, project_id,
+                parent_conversation_id, last_modified_time
          FROM conversation_summaries`
       )
       .all();
@@ -807,12 +795,9 @@ function readSummariesForRoot(rootDir, surface) {
       if (!id) continue;
       map.set(id, {
         conversationId: id,
-        title: String(row.title || '').trim(),
         workspaceKeys: parseWorkspaceUris(row.workspace_uris),
         projectId: String(row.project_id || '').trim(),
-        agentName: String(row.agent_name || '').trim(),
         parentConversationId: String(row.parent_conversation_id || '').trim(),
-        nestingDepth: Number(row.nesting_depth) || 0,
         lastModifiedMs: row.last_modified_time ? Date.parse(String(row.last_modified_time)) || 0 : 0,
         surface,
       });
@@ -948,7 +933,6 @@ function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
       hops += 1;
     }
     meta.rootSessionId = rootId;
-    meta.rootTitle = cur?.title || '';
     meta.rootProjectId = inheritedProjectId;
     if ((!meta.workspaceKeys || meta.workspaceKeys.length === 0) && inheritedWorkspaces.length > 0) {
       meta.workspaceKeys = inheritedWorkspaces;
@@ -1077,7 +1061,6 @@ function loadUsageIndex(geminiDir = join(homedir(), '.gemini')) {
       isSubagent: Boolean(meta?.parentConversationId),
       projectKey: proj.projectKey,
       projectLabel: proj.projectLabel,
-      workspaceLabel: proj.projectLabel,
       model: g.model,
       family: classifyFamily(g.model),
       timestampMs: g.timestampMs,
@@ -1274,9 +1257,6 @@ export function queryUsage(options = {}) {
         label: formatHourTooltip(ts, dayFmt.timeZone),
         shortLabel: formatHourShort(ts, dayFmt.timeZone),
         processedTokens: 0,
-        uncachedInputTokens: 0,
-        cachedInputTokens: 0,
-        cacheCreationTokens: 0,
         records: 0,
         sessions: new Set(),
         byFamily: {},
@@ -1299,9 +1279,6 @@ export function queryUsage(options = {}) {
         label: formatDayShort(dayKey),
         shortLabel: formatDayShort(dayKey),
         processedTokens: 0,
-        uncachedInputTokens: 0,
-        cachedInputTokens: 0,
-        cacheCreationTokens: 0,
         records: 0,
         sessions: new Set(),
         byFamily: {},
