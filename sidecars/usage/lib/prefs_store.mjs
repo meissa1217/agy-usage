@@ -8,6 +8,7 @@ const VALID_GLOBAL_BUCKETS = new Set(['day', 'week', 'month']);
 export const DEFAULT_PREFS = Object.freeze({
   windowMode: 'calendar',
   lastGlobalBucket: 'day',
+  modelsExpanded: false,
 });
 
 /**
@@ -21,6 +22,8 @@ export function sanitizePrefs(raw, base = DEFAULT_PREFS) {
     lastGlobalBucket: VALID_GLOBAL_BUCKETS.has(src.lastGlobalBucket)
       ? src.lastGlobalBucket
       : base.lastGlobalBucket,
+    modelsExpanded:
+      typeof src.modelsExpanded === 'boolean' ? src.modelsExpanded : base.modelsExpanded,
   };
 }
 
@@ -51,7 +54,8 @@ export function createPrefsStore({ dataDir, geminiDir } = {}) {
     const next = sanitizePrefs(patch, current);
     const changed =
       next.windowMode !== current.windowMode ||
-      next.lastGlobalBucket !== current.lastGlobalBucket;
+      next.lastGlobalBucket !== current.lastGlobalBucket ||
+      next.modelsExpanded !== current.modelsExpanded;
     current = next;
 
     if (changed) {

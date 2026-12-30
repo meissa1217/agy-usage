@@ -935,12 +935,51 @@ body {
   display: none;
 }
 
+.models-toggle {
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  width: calc(100% + 20px);
+  height: 26px;
+  margin: 4px -10px 0;
+  padding: 0;
+  border: none;
+  border-radius: 7px;
+  background: transparent;
+  color: var(--au-fg-muted);
+  opacity: 0.72;
+  cursor: pointer;
+  transition: background-color 140ms ease, color 140ms ease, opacity 140ms ease;
+}
+
+.models-toggle:hover,
+.models-toggle:focus-visible {
+  background: var(--au-row-hover);
+  color: var(--au-fg-strong);
+  opacity: 1;
+}
+
+.models-toggle:focus-visible {
+  outline: 1.5px solid var(--au-ring);
+  outline-offset: -1px;
+}
+
+.models-toggle-icon {
+  display: block;
+  transition: transform 200ms cubic-bezier(0.23, 1, 0.32, 1);
+}
+
+.models-toggle[aria-expanded="true"] .models-toggle-icon {
+  transform: rotate(180deg);
+}
+
 /* ---------- Reduced Motion ---------- */
 
 @media (prefers-reduced-motion: reduce) {
   .mode-icon,
   .nav-tab::after,
   .model-chevron,
+  .models-toggle-icon,
   .mix-seg,
   .model-fill,
   .indexing-fill {

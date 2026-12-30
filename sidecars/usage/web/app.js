@@ -4,10 +4,12 @@
   const POLL_INTERVAL_MS = 2000;
   const LOADING_RETRY_MS = 600;
   const FOCUS_COOLDOWN_MS = 400;
+  const MODELS_COLLAPSE_LIMIT = 5;
   const PREFS_STORAGE_KEY = 'au.prefs';
   const DEFAULT_PREFS = {
     windowMode: 'calendar',
     lastGlobalBucket: 'day',
+    modelsExpanded: false,
   };
   const WINDOW_CONFIG = {
     calendar: {
@@ -161,7 +163,11 @@
       src.lastGlobalBucket === 'month'
         ? src.lastGlobalBucket
         : fallback.lastGlobalBucket;
-    return { windowMode, lastGlobalBucket };
+    const modelsExpanded =
+      typeof src.modelsExpanded === 'boolean'
+        ? src.modelsExpanded
+        : fallback.modelsExpanded;
+    return { windowMode, lastGlobalBucket, modelsExpanded };
   }
 
   function loadInitialPrefs() {
@@ -203,6 +209,7 @@
     const snapshot = {
       windowMode: state.windowMode,
       lastGlobalBucket: state.lastGlobalBucket,
+      modelsExpanded: state.modelsExpanded,
     };
     try {
       window.localStorage.setItem(PREFS_STORAGE_KEY, JSON.stringify(snapshot));
@@ -334,6 +341,7 @@
 
     modelsSection: document.getElementById('models-section'),
     modelsList: document.getElementById('models-list'),
+    modelsToggle: document.getElementById('models-toggle'),
   };
 
   // ---------- Application State ----------
@@ -345,6 +353,7 @@
     hasConversation: Boolean(initialConvId),
     windowMode: initialPrefs.windowMode,
     lastGlobalBucket: initialPrefs.lastGlobalBucket,
+    modelsExpanded: initialPrefs.modelsExpanded,
     activeScope: initialConvId ? 'current' : initialPrefs.lastGlobalBucket,
     modeSpinDeg: 0,
     usageEtag: '',
@@ -772,17 +781,42 @@
     return row;
   }
 
+  function syncModelsToggle(hiddenCount) {
+    if (!dom.modelsToggle) return;
+    if (hiddenCount <= 0) {
+      dom.modelsToggle.hidden = true;
+      dom.modelsToggle.setAttribute('aria-expanded', 'false');
+      return;
+    }
+    const isExpanded = Boolean(state.modelsExpanded);
+    const label = isExpanded
+      ? 'Show fewer models'
+      : `Show ${hiddenCount} more ${hiddenCount === 1 ? 'model' : 'models'}`;
+    dom.modelsToggle.hidden = false;
+    dom.modelsToggle.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+    if (dom.modelsToggle.title !== label) dom.modelsToggle.title = label;
+    if (dom.modelsToggle.getAttribute('aria-label') !== label) {
+      dom.modelsToggle.setAttribute('aria-label', label);
+    }
+  }
+
   function renderModels(models) {
     const list = Array.isArray(models) ? models.filter((m) => m && (Number(m.tokens) || 0) > 0) : [];
     state.lastModels = list;
     if (list.length === 0) {
       dom.modelsSection.hidden = true;
       dom.modelsList.innerHTML = '';
+      syncModelsToggle(0);
       return;
     }
 
     dom.modelsSection.hidden = false;
     const canExpand = list.length > 1;
+    const hiddenCount = Math.max(0, list.length - MODELS_COLLAPSE_LIMIT);
+    const visibleList =
+      state.modelsExpanded || hiddenCount === 0 ? list : list.slice(0, MODELS_COLLAPSE_LIMIT);
+    syncModelsToggle(hiddenCount);
+
     const existingByKey = new Map();
     for (const child of Array.from(dom.modelsList.children)) {
       if (child.dataset && child.dataset.modelKey) {
@@ -793,8 +827,8 @@
     }
 
     const seenNames = new Map();
-    for (let i = 0; i < list.length; i++) {
-      const m = list[i];
+    for (let i = 0; i < visibleList.length; i++) {
+      const m = visibleList[i];
       const displayName = m.name || 'Unknown';
       const occurrence = seenNames.get(displayName) || 0;
       seenNames.set(displayName, occurrence + 1);
@@ -887,6 +921,7 @@
       dom.activitySection.hidden = true;
       dom.modelsSection.hidden = true;
       dom.modelsList.innerHTML = '';
+      syncModelsToggle(0);
       return;
     }
 
@@ -1171,6 +1206,14 @@
 
       if (state.activeScope === 'current') return;
       switchActivePeriodDisplay(getActivePeriod());
+    });
+  }
+
+  if (dom.modelsToggle) {
+    dom.modelsToggle.addEventListener('click', () => {
+      state.modelsExpanded = !state.modelsExpanded;
+      persistPrefs({ modelsExpanded: state.modelsExpanded });
+      renderModels(state.lastModels);
     });
   }
 

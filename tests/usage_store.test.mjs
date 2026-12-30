@@ -690,21 +690,34 @@ test('prefs store persists valid updates atomically and ignores invalid or corru
     assert.deepEqual(store1.get(), DEFAULT_PREFS);
     assert.equal(existsSync(join(dataDir, 'prefs.json')), false);
 
-    const updated = store1.update({ windowMode: 'rolling', lastGlobalBucket: 'week' });
+    const updated = store1.update({
+      windowMode: 'rolling',
+      lastGlobalBucket: 'week',
+      modelsExpanded: true,
+    });
     assert.deepEqual(updated, {
       windowMode: 'rolling',
       lastGlobalBucket: 'week',
+      modelsExpanded: true,
     });
     assert.equal(existsSync(join(dataDir, 'prefs.json')), true);
 
     const partial = store1.update({
       windowMode: 'bogus',
       lastGlobalBucket: 'year',
+      modelsExpanded: 'true',
     });
     assert.deepEqual(partial, updated);
 
+    const collapsed = store1.update({ modelsExpanded: false });
+    assert.deepEqual(collapsed, {
+      windowMode: 'rolling',
+      lastGlobalBucket: 'week',
+      modelsExpanded: false,
+    });
+
     const store2 = createPrefsStore({ dataDir, geminiDir: root });
-    assert.deepEqual(store2.get(), updated);
+    assert.deepEqual(store2.get(), collapsed);
 
     writeFileSync(join(dataDir, 'prefs.json'), '{not-valid-json', 'utf-8');
     const store3 = createPrefsStore({ dataDir, geminiDir: root });
@@ -728,7 +741,7 @@ test('createHandlers serves unified usage API, persists prefs, and injects boots
     const initialHtml = handlers.renderIndexHtml();
     assert.ok(
       initialHtml.includes(
-        '<script>window.__AU_PREFS__={"windowMode":"calendar","lastGlobalBucket":"day"};</script>'
+        '<script>window.__AU_PREFS__={"windowMode":"calendar","lastGlobalBucket":"day","modelsExpanded":false};</script>'
       )
     );
     assert.equal(initialHtml.includes('<!--__AU_PREFS__-->'), false);
@@ -736,16 +749,18 @@ test('createHandlers serves unified usage API, persists prefs, and injects boots
     const nextPrefs = handlers.handleUpdatePrefs({
       windowMode: 'rolling',
       lastGlobalBucket: 'month',
+      modelsExpanded: true,
     });
     assert.deepEqual(nextPrefs, {
       windowMode: 'rolling',
       lastGlobalBucket: 'month',
+      modelsExpanded: true,
     });
 
     const updatedHtml = handlers.renderIndexHtml();
     assert.ok(
       updatedHtml.includes(
-        '<script>window.__AU_PREFS__={"windowMode":"rolling","lastGlobalBucket":"month"};</script>'
+        '<script>window.__AU_PREFS__={"windowMode":"rolling","lastGlobalBucket":"month","modelsExpanded":true};</script>'
       )
     );
 
