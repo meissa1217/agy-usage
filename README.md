@@ -1,7 +1,5 @@
 # Usage
 
-[![License: MIT](https://img.shields.io/badge/License-MIT-blue.svg)](./LICENSE)
-
 A minimalist, zero-overhead Antigravity Aux Pane plugin for tracking token consumption, prompt cache hit rate, activity trends, and model distribution across Antigravity App and Antigravity CLI.
 
 ## Features
