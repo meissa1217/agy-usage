@@ -1,0 +1,178 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Usage</title>
+  <script src="/preload.js"></script>
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <main id="app" class="panel" aria-label="Usage">
+    <div class="panel-inner">
+      <section id="runtime-error" class="runtime-card" aria-live="polite" hidden>
+        <div class="runtime-header">
+          <span class="runtime-dot" aria-hidden="true"></span>
+          <h1 class="runtime-title">Node.js Upgrade Required</h1>
+        </div>
+        <p class="runtime-desc">
+          Built-in <code>node:sqlite</code> requires Node.js <strong id="runtime-required">&gt;=22.13.0</strong>.
+        </p>
+        <dl class="runtime-meta">
+          <div class="runtime-row">
+            <dt>Detected</dt>
+            <dd id="runtime-version" class="mono">—</dd>
+          </div>
+          <div class="runtime-row">
+            <dt>Binary</dt>
+            <dd id="runtime-exec" class="mono">—</dd>
+          </div>
+        </dl>
+        <p class="runtime-hint">
+          Update Node.js or symlink Node 22.13+ / 24 LTS onto the default <code>PATH</code> (e.g. for NVM: <code>sudo ln -sf &quot;$(command -v node)&quot; /usr/local/bin/node</code>), then reload the panel.
+        </p>
+      </section>
+
+      <div id="panel-body" class="panel-body">
+        <header class="top-header">
+          <nav class="nav-bar" aria-label="Usage scope">
+            <div id="period-switcher" class="nav-tabs" role="tablist">
+              <button type="button" class="nav-tab" role="tab" data-scope="current" aria-selected="true">
+                <span class="tab-full">This Chat</span><span class="tab-short" aria-hidden="true">Chat</span>
+              </button>
+              <button type="button" class="nav-tab" role="tab" data-scope="day" aria-selected="false">
+                <span class="tab-full">Today</span><span class="tab-short" aria-hidden="true">Day</span>
+              </button>
+              <button type="button" class="nav-tab" role="tab" data-scope="week" aria-selected="false">
+                <span class="tab-full">Week</span><span class="tab-short" aria-hidden="true">Wk</span>
+              </button>
+              <button type="button" class="nav-tab" role="tab" data-scope="month" aria-selected="false">
+                <span class="tab-full">Month</span><span class="tab-short" aria-hidden="true">Mo</span>
+              </button>
+            </div>
+
+            <button id="window-mode-toggle" type="button" class="mode-switch" aria-label="Switch time window mode">
+              <svg id="window-mode-icon" class="mode-icon" viewBox="0 0 16 16" width="13" height="13" fill="none" stroke="currentColor" stroke-width="1.5" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
+                <path d="M2.5 6H13.5L10.75 3.25"/>
+                <path d="M13.5 10H2.5L5.25 12.75"/>
+              </svg>
+            </button>
+          </nav>
+
+          <div class="meta-strip">
+            <div class="meta-left">
+              <span id="live-dot" class="live-dot" aria-hidden="true"></span>
+              <span id="window-subtitle" class="window-subtitle">Full conversation</span>
+            </div>
+            <div id="header-status" class="header-status tnum" aria-live="polite" hidden>
+              <span class="pulse-dot" aria-hidden="true"></span>
+              <span id="header-status-text">Indexing…</span>
+            </div>
+          </div>
+        </header>
+
+        <section id="indexing-state" class="indexing-state" aria-live="polite" hidden>
+          <div class="indexing-head">
+            <span class="indexing-title">Indexing local conversations</span>
+            <span id="indexing-count" class="indexing-count tnum"></span>
+          </div>
+          <div class="indexing-track">
+            <div id="indexing-bar" class="indexing-fill"></div>
+          </div>
+          <p class="indexing-note">
+            Building incremental cache across App &amp; CLI history. Switch to This Chat anytime for instant stats.
+          </p>
+        </section>
+
+        <div id="usage-body" class="usage-body">
+          <section class="hero-section" aria-label="Overview">
+            <div class="hero-row tnum">
+              <div class="hero-primary">
+                <div class="hero-label">Total Tokens</div>
+                <div id="hero-total" class="hero-total">0</div>
+                <div id="hero-meta" class="hero-meta">0 reqs</div>
+              </div>
+              <div class="hero-secondary">
+                <div class="hero-label">Cache Hit</div>
+                <div id="hero-hit" class="hero-hit">0%</div>
+              </div>
+            </div>
+
+            <div id="composition-wrap" class="composition-wrap">
+              <div id="mix-bar" class="mix-bar" role="img" aria-label="Token breakdown"></div>
+              <div id="breakdown-grid" class="breakdown-grid tnum">
+                <div class="breakdown-item">
+                  <div class="breakdown-label">
+                    <span class="swatch swatch-cached" aria-hidden="true"></span>
+                    <span>Cached</span>
+                  </div>
+                  <div id="val-cached" class="breakdown-value">0</div>
+                </div>
+                <div class="breakdown-item">
+                  <div class="breakdown-label">
+                    <span class="swatch swatch-uncached" aria-hidden="true"></span>
+                    <span>Uncached</span>
+                  </div>
+                  <div id="val-uncached" class="breakdown-value">0</div>
+                </div>
+                <div id="col-write" class="breakdown-item" hidden>
+                  <div class="breakdown-label">
+                    <span class="swatch swatch-write" aria-hidden="true"></span>
+                    <span>Cache Write</span>
+                  </div>
+                  <div id="val-write" class="breakdown-value">0</div>
+                </div>
+                <div class="breakdown-item">
+                  <div class="breakdown-label">
+                    <span class="swatch swatch-output" aria-hidden="true"></span>
+                    <span>Output</span>
+                  </div>
+                  <div id="val-output" class="breakdown-value">0</div>
+                </div>
+              </div>
+            </div>
+          </section>
+
+          <p id="empty-note" class="empty-note" hidden></p>
+
+          <section id="agents-section" class="sub-section" aria-label="Agents" hidden>
+            <h2 class="eyebrow">AGENTS</h2>
+            <div class="mix-bar is-thin agents-bar">
+              <div id="bar-main-agent" class="mix-seg mix-main"></div>
+              <div id="bar-sub-agents" class="mix-seg mix-sub"></div>
+            </div>
+            <div class="agents-labels tnum">
+              <div class="agents-side">
+                <span class="agents-name">Main</span>
+                <span id="val-main-tokens" class="agents-tokens">0</span>
+                <span id="val-main-share" class="agents-share">0%</span>
+              </div>
+              <div class="agents-side agents-side-right">
+                <span class="agents-name">Subagents</span>
+                <span id="val-sub-tokens" class="agents-tokens">0</span>
+                <span id="val-sub-share" class="agents-share">0%</span>
+              </div>
+            </div>
+          </section>
+
+          <section id="activity-section" class="sub-section" aria-label="Activity" hidden>
+            <div class="section-head">
+              <h2 class="eyebrow">ACTIVITY</h2>
+              <div id="activity-readout" class="activity-readout tnum"></div>
+            </div>
+            <div id="activity-chart" class="activity-chart"></div>
+            <div id="activity-axis" class="activity-axis tnum"></div>
+          </section>
+
+          <section id="models-section" class="sub-section" aria-label="Models" hidden>
+            <h2 class="eyebrow models-eyebrow">MODELS</h2>
+            <div id="models-list" class="models-list tnum"></div>
+          </section>
+        </div>
+      </div>
+    </div>
+  </main>
+  <!--__AU_PREFS__-->
+  <script src="app.js"></script>
+</body>
+</html>

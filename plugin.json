@@ -1,0 +1,16 @@
+{
+  "$schema": "https://antigravity.google/schemas/v1/plugin.json",
+  "name": "agy-usage",
+  "displayName": "Usage",
+  "version": "1.0.0",
+  "description": "Minimalist Aux Pane panel for token consumption, prompt cache hit rate, activity trends, and model distribution across Antigravity App and CLI.",
+  "logo": "assets/logo.svg",
+  "author": {
+    "name": "meissa",
+    "url": "https://github.com/meissa1217"
+  },
+  "homepage": "https://github.com/meissa1217/agy-usage",
+  "repository": "https://github.com/meissa1217/agy-usage",
+  "license": "MIT",
+  "keywords": ["usage", "tokens", "prompt-cache", "analytics", "sidecar"]
+}
