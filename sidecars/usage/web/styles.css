@@ -235,7 +235,6 @@ body {
 
 .nav-tab[aria-selected="true"] {
   color: var(--au-fg-strong);
-  font-weight: 600;
 }
 
 .nav-tab::after {
@@ -397,13 +396,17 @@ body {
 
 .indexing-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 8px;
   font-size: 12px;
 }
 
 .indexing-title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
   font-weight: 500;
   color: var(--au-fg-strong);
 }
@@ -411,6 +414,7 @@ body {
 .indexing-count {
   color: var(--au-fg-muted);
   white-space: nowrap;
+  flex-shrink: 0;
 }
 
 .indexing-track {
@@ -636,11 +640,16 @@ body {
 
 .section-head {
   display: flex;
-  align-items: baseline;
+  align-items: center;
   justify-content: space-between;
   gap: 12px;
   min-height: 18px;
+  margin-top: -3px;
   margin-bottom: 12px;
+}
+
+.section-head .eyebrow {
+  flex-shrink: 0;
 }
 
 /* ---------- Agents Split (This Chat w/ Subagents) ---------- */
@@ -687,6 +696,7 @@ body {
 /* ---------- Activity Smooth Area Chart ---------- */
 
 .activity-readout {
+  min-width: 0;
   font-size: 12px;
   color: var(--au-fg-strong);
   text-align: right;

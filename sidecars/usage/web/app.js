@@ -307,6 +307,10 @@
     heroHit: document.getElementById('hero-hit'),
     compositionWrap: document.getElementById('composition-wrap'),
     mixBar: document.getElementById('mix-bar'),
+    barMixCached: document.getElementById('bar-mix-cached'),
+    barMixUncached: document.getElementById('bar-mix-uncached'),
+    barMixWrite: document.getElementById('bar-mix-write'),
+    barMixOutput: document.getElementById('bar-mix-output'),
     breakdownGrid: document.getElementById('breakdown-grid'),
     valCached: document.getElementById('val-cached'),
     valUncached: document.getElementById('val-uncached'),
@@ -347,6 +351,11 @@
     lastDataByPeriod: Object.create(null),
     lastModels: [],
     expandedModels: new Set(),
+    renderedActivityPeriod: '',
+    activeActivityIdx: null,
+    activitySource: null,
+    activityChartState: null,
+    lastActivityAxisKey: '',
     lastGlobalLoading: false,
     runtimeError: null,
     connectionError: false,
@@ -376,9 +385,9 @@
         const cfg = modeMap[scope] || modeMap.day;
         const fullEl = btn.querySelector('.tab-full');
         const shortEl = btn.querySelector('.tab-short');
-        if (fullEl) fullEl.textContent = cfg.full;
-        if (shortEl) shortEl.textContent = cfg.short;
-        btn.title = cfg.title;
+        if (fullEl && fullEl.textContent !== cfg.full) fullEl.textContent = cfg.full;
+        if (shortEl && shortEl.textContent !== cfg.short) shortEl.textContent = cfg.short;
+        if (btn.title !== cfg.title) btn.title = cfg.title;
         if (animateSwap) {
           btn.classList.remove('is-swapping');
           void btn.offsetWidth;
@@ -435,12 +444,68 @@
     return 'Past 30 days';
   }
 
-  function renderActivity(series) {
+  function showActivityReadout(b, isPeakPoint) {
+    if (b.totalTokens === 0) {
+      dom.activityReadout.textContent = `${b.label} · ${b.isFuture ? 'Upcoming' : '0'}`;
+      return;
+    }
+    const dot = isPeakPoint ? '<span class="peak-inline-dot" aria-hidden="true"></span>' : '';
+    dom.activityReadout.innerHTML = `${dot}${escapeHtml(b.label)} · ${fmtTokens(b.totalTokens)}`;
+  }
+
+  function setActivityActive(idx, source) {
+    const chart = state.activityChartState;
+    if (idx === null || !chart || idx < 0 || idx >= chart.pts.length) {
+      state.activeActivityIdx = null;
+      state.activitySource = null;
+      if (chart) {
+        chart.svgEl.classList.remove('is-scrubbing', 'is-scrubbing-peak');
+        chart.guide.toggleAttribute('hidden', true);
+        chart.activeDot.toggleAttribute('hidden', true);
+      }
+      dom.activityReadout.textContent = '';
+      return;
+    }
+
+    const p = chart.pts[idx];
+    const isPeakPoint = chart.hasPeak && idx === chart.peakIdx;
+    state.activeActivityIdx = idx;
+    state.activitySource = source;
+
+    chart.svgEl.classList.add('is-scrubbing');
+    chart.svgEl.classList.toggle('is-scrubbing-peak', isPeakPoint);
+
+    chart.guide.setAttribute('x1', p.x.toFixed(2));
+    chart.guide.setAttribute('x2', p.x.toFixed(2));
+    chart.guide.toggleAttribute('hidden', false);
+
+    if (!p.b.isFuture && !isPeakPoint) {
+      chart.activeDot.setAttribute('cx', p.x.toFixed(2));
+      chart.activeDot.setAttribute('cy', p.y.toFixed(2));
+      chart.activeDot.toggleAttribute('hidden', false);
+    } else {
+      chart.activeDot.toggleAttribute('hidden', true);
+    }
+    showActivityReadout(p.b, isPeakPoint);
+  }
+
+  function clearActivityInteraction() {
+    setActivityActive(null, null);
+  }
+
+  function renderActivity(series, period) {
     if (!series || !Array.isArray(series.buckets) || series.buckets.length === 0) {
+      clearActivityInteraction();
+      state.renderedActivityPeriod = '';
       dom.activitySection.hidden = true;
       return;
     }
     dom.activitySection.hidden = false;
+
+    const isSamePeriod = period === state.renderedActivityPeriod;
+    if (!isSamePeriod) {
+      clearActivityInteraction();
+    }
 
     const buckets = series.buckets;
     let peakIdx = -1;
@@ -453,19 +518,6 @@
     }
     const hasPeak = peakIdx >= 0 && peakVal > 0;
     const maxVal = Math.max(1, peakVal);
-
-    const resetReadout = () => {
-      dom.activityReadout.textContent = '';
-    };
-    const showBucketReadout = (b, isPeakPoint) => {
-      if (b.totalTokens === 0) {
-        dom.activityReadout.textContent = `${b.label} · ${b.isFuture ? 'Upcoming' : '0'}`;
-        return;
-      }
-      const dot = isPeakPoint ? '<span class="peak-inline-dot" aria-hidden="true"></span>' : '';
-      dom.activityReadout.innerHTML = `${dot}${escapeHtml(b.label)} · ${fmtTokens(b.totalTokens)}`;
-    };
-    resetReadout();
 
     const W = 504;
     const H = 76;
@@ -495,85 +547,229 @@
 
     const hasUpcoming = lastLiveIdx < n - 1;
     const liveEndX = hasUpcoming ? pts[lastLiveIdx].x : W - padX;
-    const upcomingLine = hasUpcoming
-      ? `<line class="spark-upcoming" x1="${pts[lastLiveIdx].x.toFixed(2)}" y1="${baseY}" x2="${(W - padX).toFixed(2)}" y2="${baseY}"/>`
-      : '';
-
-    const peakMarkup = hasPeak
-      ? `<circle class="spark-peak-halo" cx="${pts[peakIdx].x.toFixed(2)}" cy="${pts[peakIdx].y.toFixed(2)}" r="7"/>` +
-        `<circle class="spark-peak-dot" cx="${pts[peakIdx].x.toFixed(2)}" cy="${pts[peakIdx].y.toFixed(2)}" r="3.4"/>`
-      : '';
-
     const slotW = plotW / Math.max(1, n - 1);
-    const hitZones = pts
-      .map((p, i) => {
-        const hx = i === 0 ? 0 : p.x - slotW / 2;
-        const hw = i === 0 ? p.x + slotW / 2 : i === n - 1 ? W - hx : slotW;
-        return `<rect class="spark-hit-zone" tabindex="0" data-idx="${i}" x="${hx.toFixed(2)}" y="0" width="${hw.toFixed(2)}" height="${H}" fill="transparent" aria-label="${escapeHtml(p.b.label)}: ${fmtTokens(p.b.totalTokens)} tokens"/>`;
-      })
-      .join('');
 
-    dom.activityChart.innerHTML = [
-      `<svg class="spark-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Token usage trend">`,
-      `<defs>`,
-      `<linearGradient id="au-spark-grad" x1="0" y1="${topPad}" x2="0" y2="${baseY}" gradientUnits="userSpaceOnUse">`,
-      `<stop offset="0%" stop-color="var(--au-accent)" stop-opacity="0.24"/>`,
-      `<stop offset="65%" stop-color="var(--au-accent)" stop-opacity="0.06"/>`,
-      `<stop offset="100%" stop-color="var(--au-accent)" stop-opacity="0"/>`,
-      `</linearGradient>`,
-      `</defs>`,
-      `<line class="spark-axis-line" x1="${padX}" y1="${baseY}" x2="${liveEndX.toFixed(2)}" y2="${baseY}"/>`,
-      upcomingLine,
-      areaPath ? `<path d="${areaPath}" fill="url(#au-spark-grad)"/>` : '',
-      linePath ? `<path d="${linePath}" class="spark-line"/>` : '',
-      `<line id="spark-guide" class="spark-guide" x1="0" y1="${topPad}" x2="0" y2="${baseY}" hidden/>`,
-      peakMarkup,
-      `<circle id="spark-active-dot" class="spark-active-dot" cx="0" cy="0" r="3.6" hidden/>`,
-      hitZones,
-      `</svg>`,
-    ].join('');
+    const canReuse = Boolean(state.activityChartState && state.activityChartState.bucketCount === n);
+    if (!canReuse) {
+      const hitZones = pts
+        .map((p, i) => {
+          const hx = i === 0 ? 0 : p.x - slotW / 2;
+          const hw = i === 0 ? p.x + slotW / 2 : i === n - 1 ? W - hx : slotW;
+          return `<rect class="spark-hit-zone" tabindex="0" data-idx="${i}" x="${hx.toFixed(2)}" y="0" width="${hw.toFixed(2)}" height="${H}" fill="transparent" aria-label=""/>`;
+        })
+        .join('');
 
-    const svgEl = dom.activityChart.querySelector('.spark-svg');
-    const guide = dom.activityChart.querySelector('#spark-guide');
-    const activeDot = dom.activityChart.querySelector('#spark-active-dot');
-    const zones = Array.from(dom.activityChart.querySelectorAll('.spark-hit-zone'));
+      dom.activityChart.innerHTML = [
+        `<svg class="spark-svg" viewBox="0 0 ${W} ${H}" role="img" aria-label="Token usage trend">`,
+        `<defs>`,
+        `<linearGradient id="au-spark-grad" x1="0" y1="${topPad}" x2="0" y2="${baseY}" gradientUnits="userSpaceOnUse">`,
+        `<stop offset="0%" stop-color="var(--au-accent)" stop-opacity="0.24"/>`,
+        `<stop offset="65%" stop-color="var(--au-accent)" stop-opacity="0.06"/>`,
+        `<stop offset="100%" stop-color="var(--au-accent)" stop-opacity="0"/>`,
+        `</linearGradient>`,
+        `</defs>`,
+        `<line id="spark-axis-line" class="spark-axis-line" x1="${padX}" y1="${baseY}" x2="${liveEndX.toFixed(2)}" y2="${baseY}"/>`,
+        `<line id="spark-upcoming" class="spark-upcoming" x1="0" y1="${baseY}" x2="${(W - padX).toFixed(2)}" y2="${baseY}" hidden/>`,
+        `<path id="spark-area" d="" fill="url(#au-spark-grad)" hidden/>`,
+        `<path id="spark-line" class="spark-line" d="" hidden/>`,
+        `<line id="spark-guide" class="spark-guide" x1="0" y1="${topPad}" x2="0" y2="${baseY}" hidden/>`,
+        `<circle id="spark-peak-halo" class="spark-peak-halo" cx="0" cy="0" r="7" hidden/>`,
+        `<circle id="spark-peak-dot" class="spark-peak-dot" cx="0" cy="0" r="3.4" hidden/>`,
+        `<circle id="spark-active-dot" class="spark-active-dot" cx="0" cy="0" r="3.6" hidden/>`,
+        hitZones,
+        `</svg>`,
+      ].join('');
 
-    const setActive = (idx) => {
-      if (idx === null) {
-        svgEl.classList.remove('is-scrubbing', 'is-scrubbing-peak');
-        guide.hidden = true;
-        activeDot.hidden = true;
-        resetReadout();
-        return;
+      const svgEl = dom.activityChart.querySelector('.spark-svg');
+      const zones = Array.from(dom.activityChart.querySelectorAll('.spark-hit-zone'));
+      state.activityChartState = {
+        bucketCount: n,
+        svgEl,
+        axisLine: dom.activityChart.querySelector('#spark-axis-line'),
+        upcomingLine: dom.activityChart.querySelector('#spark-upcoming'),
+        areaPathEl: dom.activityChart.querySelector('#spark-area'),
+        linePathEl: dom.activityChart.querySelector('#spark-line'),
+        guide: dom.activityChart.querySelector('#spark-guide'),
+        peakHalo: dom.activityChart.querySelector('#spark-peak-halo'),
+        peakDot: dom.activityChart.querySelector('#spark-peak-dot'),
+        activeDot: dom.activityChart.querySelector('#spark-active-dot'),
+        zones,
+        pts,
+        peakIdx,
+        hasPeak,
+      };
+
+      zones.forEach((zone, idx) => {
+        zone.addEventListener('mouseenter', () => setActivityActive(idx, 'hover'));
+        zone.addEventListener('focus', () => setActivityActive(idx, 'focus'));
+        zone.addEventListener('blur', () => {
+          if (state.activitySource === 'focus' && state.activeActivityIdx === idx) {
+            clearActivityInteraction();
+          }
+        });
+      });
+      dom.activityChart.onmouseleave = () => clearActivityInteraction();
+    }
+
+    const chart = state.activityChartState;
+    chart.pts = pts;
+    chart.peakIdx = peakIdx;
+    chart.hasPeak = hasPeak;
+
+    chart.axisLine.setAttribute('x2', liveEndX.toFixed(2));
+
+    chart.upcomingLine.toggleAttribute('hidden', !hasUpcoming);
+    if (hasUpcoming) {
+      chart.upcomingLine.setAttribute('x1', pts[lastLiveIdx].x.toFixed(2));
+    }
+
+    chart.areaPathEl.toggleAttribute('hidden', !areaPath);
+    if (areaPath) chart.areaPathEl.setAttribute('d', areaPath);
+
+    chart.linePathEl.toggleAttribute('hidden', !linePath);
+    if (linePath) chart.linePathEl.setAttribute('d', linePath);
+
+    chart.peakHalo.toggleAttribute('hidden', !hasPeak);
+    chart.peakDot.toggleAttribute('hidden', !hasPeak);
+    if (hasPeak) {
+      const px = pts[peakIdx].x.toFixed(2);
+      const py = pts[peakIdx].y.toFixed(2);
+      chart.peakHalo.setAttribute('cx', px);
+      chart.peakHalo.setAttribute('cy', py);
+      chart.peakDot.setAttribute('cx', px);
+      chart.peakDot.setAttribute('cy', py);
+    }
+
+    for (let i = 0; i < n; i++) {
+      const p = pts[i];
+      const nextAria = `${p.b.label}: ${fmtTokens(p.b.totalTokens)} tokens`;
+      if (chart.zones[i].getAttribute('aria-label') !== nextAria) {
+        chart.zones[i].setAttribute('aria-label', nextAria);
       }
-      const p = pts[idx];
-      const isPeakPoint = hasPeak && idx === peakIdx;
-      svgEl.classList.add('is-scrubbing');
-      svgEl.classList.toggle('is-scrubbing-peak', isPeakPoint);
+    }
 
-      guide.setAttribute('x1', p.x.toFixed(2));
-      guide.setAttribute('x2', p.x.toFixed(2));
-      guide.hidden = false;
+    state.renderedActivityPeriod = period;
 
-      if (!p.b.isFuture && !isPeakPoint) {
-        activeDot.setAttribute('cx', p.x.toFixed(2));
-        activeDot.setAttribute('cy', p.y.toFixed(2));
-        activeDot.hidden = false;
+    if (!isSamePeriod || !canReuse) {
+      clearActivityInteraction();
+    } else if (state.activeActivityIdx !== null) {
+      if (state.activitySource === 'hover' && !dom.activityChart.matches(':hover')) {
+        clearActivityInteraction();
+      } else if (state.activeActivityIdx < pts.length) {
+        setActivityActive(state.activeActivityIdx, state.activitySource);
       } else {
-        activeDot.hidden = true;
+        clearActivityInteraction();
       }
-      showBucketReadout(p.b, isPeakPoint);
-    };
-
-    zones.forEach((zone, idx) => {
-      zone.addEventListener('mouseenter', () => setActive(idx));
-      zone.addEventListener('focus', () => setActive(idx));
-      zone.addEventListener('blur', () => setActive(null));
-    });
-    dom.activityChart.onmouseleave = () => setActive(null);
+    }
 
     const axisLabels = Array.isArray(series.axis) ? series.axis : [];
-    dom.activityAxis.innerHTML = axisLabels.map((lbl) => `<span>${escapeHtml(lbl)}</span>`).join('');
+    const axisKey = axisLabels.join('\u0000');
+    if (axisKey !== state.lastActivityAxisKey) {
+      state.lastActivityAxisKey = axisKey;
+      dom.activityAxis.innerHTML = axisLabels.map((lbl) => `<span>${escapeHtml(lbl)}</span>`).join('');
+    }
+  }
+
+  function buildModelDetailHtml(m, tokens) {
+    const parts = [
+      `<span class="detail-narrow-only">Total <strong>${fmtTokens(tokens)}</strong></span>`,
+      `<span class="detail-narrow-only">Hit <strong>${fmtPercent(m.cacheHitRate)}</strong></span>`,
+      `<span>Cached <strong>${fmtTokens(m.cachedInputTokens)}</strong></span>`,
+      `<span>Uncached <strong>${fmtTokens(m.uncachedInputTokens)}</strong></span>`,
+    ];
+    if ((Number(m.cacheWriteTokens) || 0) > 0) {
+      parts.push(`<span>Write <strong>${fmtTokens(m.cacheWriteTokens)}</strong></span>`);
+    }
+    parts.push(
+      `<span>Out <strong>${fmtTokens(m.outputTokens)}</strong></span>`,
+      `<span>${plural(m.requestCount, 'req', 'reqs')}</span>`
+    );
+    return parts.join('');
+  }
+
+  function syncModelRowExpansion(row) {
+    const entry = row._modelEntry;
+    const refs = row._refs;
+    if (!entry || !refs) return;
+
+    const { m, displayName, tokens, canExpand } = entry;
+    if (!canExpand) {
+      row.classList.remove('is-clickable');
+      row.removeAttribute('role');
+      row.removeAttribute('tabindex');
+      row.removeAttribute('aria-expanded');
+      refs.chevron.toggleAttribute('hidden', true);
+      refs.detail.hidden = true;
+      if (refs.detail.innerHTML !== '') refs.detail.innerHTML = '';
+      return;
+    }
+
+    const isExpanded = state.expandedModels.has(displayName);
+    row.classList.add('is-clickable');
+    row.setAttribute('role', 'button');
+    row.setAttribute('tabindex', '0');
+    row.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+    refs.chevron.toggleAttribute('hidden', false);
+    refs.detail.hidden = !isExpanded;
+    if (isExpanded) {
+      const nextDetailHtml = buildModelDetailHtml(m, tokens);
+      if (refs.detail.innerHTML !== nextDetailHtml) {
+        refs.detail.innerHTML = nextDetailHtml;
+      }
+    } else if (refs.detail.innerHTML !== '') {
+      refs.detail.innerHTML = '';
+    }
+  }
+
+  function createModelRow(key) {
+    const row = document.createElement('div');
+    row.className = 'model-row';
+    row.dataset.modelKey = key;
+    row.innerHTML = [
+      `<div class="model-head">`,
+      `<span class="model-name-wrap">`,
+      `<span class="model-name"></span>`,
+      `<svg class="model-chevron" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true" hidden><path d="M3 1.75L7.25 5L3 8.25Z" fill="currentColor"/></svg>`,
+      `</span>`,
+      `<span class="model-tokens"></span>`,
+      `<span class="model-share"></span>`,
+      `<span class="model-hit"></span>`,
+      `</div>`,
+      `<div class="model-track"><div class="model-fill"></div></div>`,
+      `<div class="model-detail" hidden></div>`,
+    ].join('');
+
+    row._refs = {
+      name: row.querySelector('.model-name'),
+      chevron: row.querySelector('.model-chevron'),
+      tokens: row.querySelector('.model-tokens'),
+      share: row.querySelector('.model-share'),
+      hit: row.querySelector('.model-hit'),
+      fill: row.querySelector('.model-fill'),
+      detail: row.querySelector('.model-detail'),
+    };
+
+    const toggle = () => {
+      const entry = row._modelEntry;
+      if (!entry || !entry.canExpand) return;
+      if (state.expandedModels.has(entry.displayName)) {
+        state.expandedModels.delete(entry.displayName);
+      } else {
+        state.expandedModels.add(entry.displayName);
+      }
+      syncModelRowExpansion(row);
+    };
+
+    row.addEventListener('click', toggle);
+    row.addEventListener('keydown', (e) => {
+      if (e.key === 'Enter' || e.key === ' ') {
+        if (!row._modelEntry?.canExpand) return;
+        e.preventDefault();
+        toggle();
+      }
+    });
+
+    return row;
   }
 
   function renderModels(models) {
@@ -581,82 +777,67 @@
     state.lastModels = list;
     if (list.length === 0) {
       dom.modelsSection.hidden = true;
+      dom.modelsList.innerHTML = '';
       return;
     }
 
     dom.modelsSection.hidden = false;
     const canExpand = list.length > 1;
-    dom.modelsList.innerHTML = '';
+    const existingByKey = new Map();
+    for (const child of Array.from(dom.modelsList.children)) {
+      if (child.dataset && child.dataset.modelKey) {
+        existingByKey.set(child.dataset.modelKey, child);
+      } else {
+        child.remove();
+      }
+    }
 
-    for (const m of list) {
+    const seenNames = new Map();
+    for (let i = 0; i < list.length; i++) {
+      const m = list[i];
       const displayName = m.name || 'Unknown';
+      const occurrence = seenNames.get(displayName) || 0;
+      seenNames.set(displayName, occurrence + 1);
+      const key = occurrence === 0 ? displayName : `${displayName}#${occurrence}`;
+
       const tokens = Math.max(0, Number(m.tokens) || 0);
       const shareRatio = Math.max(0, Math.min(1, Number(m.share) || 0));
       const sharePct = shareRatio * 100;
-      const isExpanded = canExpand && state.expandedModels.has(displayName);
 
-      const row = document.createElement('div');
-      row.className = `model-row${canExpand ? ' is-clickable' : ''}`;
-      if (canExpand) {
-        row.setAttribute('role', 'button');
-        row.setAttribute('tabindex', '0');
-        row.setAttribute('aria-expanded', isExpanded ? 'true' : 'false');
+      let row = existingByKey.get(key);
+      if (row) {
+        existingByKey.delete(key);
+      } else {
+        row = createModelRow(key);
       }
 
-      const chevronHtml = canExpand
-        ? '<svg class="model-chevron" viewBox="0 0 10 10" width="9" height="9" aria-hidden="true"><path d="M3 1.75L7.25 5L3 8.25Z" fill="currentColor"/></svg>'
-        : '';
+      row._modelEntry = { m, displayName, tokens, canExpand };
+      const refs = row._refs;
+      if (refs.name.textContent !== displayName) refs.name.textContent = displayName;
+      if (refs.name.title !== displayName) refs.name.title = displayName;
 
-      const detailParts = [];
-      if (isExpanded) {
-        detailParts.push(
-          `<span class="detail-narrow-only">Total <strong>${fmtTokens(tokens)}</strong></span>`,
-          `<span class="detail-narrow-only">Hit <strong>${fmtPercent(m.cacheHitRate)}</strong></span>`,
-          `<span>Cached <strong>${fmtTokens(m.cachedInputTokens)}</strong></span>`,
-          `<span>Uncached <strong>${fmtTokens(m.uncachedInputTokens)}</strong></span>`
-        );
-        if ((Number(m.cacheWriteTokens) || 0) > 0) {
-          detailParts.push(`<span>Write <strong>${fmtTokens(m.cacheWriteTokens)}</strong></span>`);
-        }
-        detailParts.push(
-          `<span>Out <strong>${fmtTokens(m.outputTokens)}</strong></span>`,
-          `<span>${plural(m.requestCount, 'req', 'reqs')}</span>`
-        );
+      const tokensText = fmtTokens(tokens);
+      const shareText = fmtTablePercent(shareRatio);
+      const hitText = `${fmtPercent(m.cacheHitRate)} hit`;
+      const fillWidth = `${sharePct.toFixed(2)}%`;
+
+      if (refs.tokens.textContent !== tokensText) refs.tokens.textContent = tokensText;
+      if (refs.share.textContent !== shareText) refs.share.textContent = shareText;
+      if (refs.hit.textContent !== hitText) refs.hit.textContent = hitText;
+      if (refs.fill.style.width !== fillWidth) refs.fill.style.width = fillWidth;
+
+      syncModelRowExpansion(row);
+
+      const currentChild = dom.modelsList.children[i];
+      if (currentChild !== row) {
+        const hadFocus = row.contains(document.activeElement);
+        dom.modelsList.insertBefore(row, currentChild || null);
+        if (hadFocus) row.focus({ preventScroll: true });
       }
+    }
 
-      row.innerHTML = [
-        `<div class="model-head">`,
-        `<span class="model-name-wrap">`,
-        `<span class="model-name" title="${escapeHtml(displayName)}">${escapeHtml(displayName)}</span>`,
-        chevronHtml,
-        `</span>`,
-        `<span class="model-tokens">${fmtTokens(tokens)}</span>`,
-        `<span class="model-share">${fmtTablePercent(shareRatio)}</span>`,
-        `<span class="model-hit">${fmtPercent(m.cacheHitRate)} hit</span>`,
-        `</div>`,
-        `<div class="model-track"><div class="model-fill" style="width:${sharePct.toFixed(2)}%"></div></div>`,
-        isExpanded ? `<div class="model-detail">${detailParts.join('')}</div>` : '',
-      ].join('');
-
-      if (canExpand) {
-        const toggle = () => {
-          if (state.expandedModels.has(displayName)) {
-            state.expandedModels.delete(displayName);
-          } else {
-            state.expandedModels.add(displayName);
-          }
-          renderModels(state.lastModels);
-        };
-        row.addEventListener('click', toggle);
-        row.addEventListener('keydown', (e) => {
-          if (e.key === 'Enter' || e.key === ' ') {
-            e.preventDefault();
-            toggle();
-          }
-        });
-      }
-
-      dom.modelsList.appendChild(row);
+    for (const staleRow of existingByKey.values()) {
+      staleRow.remove();
     }
   }
 
@@ -679,6 +860,8 @@
       const done = Math.max(0, Number(data.indexProgress?.done) || 0);
       const total = Math.max(0, Number(data.indexProgress?.total) || 0);
       const pct = total > 0 ? Math.max(6, Math.min(100, Math.round((done / total) * 100))) : 15;
+      clearActivityInteraction();
+      state.renderedActivityPeriod = '';
       dom.headerStatus.hidden = false;
       dom.headerStatusText.textContent = total > 0 ? `${done} / ${total}` : 'Indexing…';
       dom.indexingCount.textContent = total > 0 ? `${done} / ${total}` : '';
@@ -693,6 +876,8 @@
     dom.usageBody.hidden = false;
 
     if (!data) {
+      clearActivityInteraction();
+      state.renderedActivityPeriod = '';
       dom.heroTotal.textContent = '0';
       dom.heroMeta.textContent = isGlobal ? '0 chats · 0 reqs' : '0 reqs';
       dom.heroHit.textContent = '0%';
@@ -701,6 +886,7 @@
       dom.agentsSection.hidden = true;
       dom.activitySection.hidden = true;
       dom.modelsSection.hidden = true;
+      dom.modelsList.innerHTML = '';
       return;
     }
 
@@ -743,16 +929,20 @@
       dom.valWrite.textContent = fmtTokens(cacheWrite);
       dom.valOutput.textContent = fmtTokens(output);
 
-      const segments = [
-        { cls: 'mix-cached', val: cached },
-        { cls: 'mix-uncached', val: uncached },
-        { cls: 'mix-write', val: cacheWrite },
-        { cls: 'mix-output', val: output },
-      ].filter((s) => s.val > 0);
-
-      dom.mixBar.innerHTML = segments
-        .map((s) => `<div class="mix-seg ${s.cls}" style="flex-grow:${s.val}"></div>`)
-        .join('');
+      const mixSegments = [
+        { el: dom.barMixCached, val: cached },
+        { el: dom.barMixUncached, val: uncached },
+        { el: dom.barMixWrite, val: cacheWrite },
+        { el: dom.barMixOutput, val: output },
+      ];
+      const mixSum = cached + uncached + cacheWrite + output;
+      for (const seg of mixSegments) {
+        const visible = mixSum > 0 && seg.val > 0;
+        seg.el.hidden = !visible;
+        if (visible) {
+          seg.el.style.flexGrow = (seg.val / mixSum).toFixed(6);
+        }
+      }
     }
 
     const subs = Math.max(0, Number(data.subagentCount) || 0);
@@ -762,9 +952,13 @@
       dom.agentsSection.hidden = false;
       const mainShare = total > 0 ? mainTokens / total : 0;
       const subShare = total > 0 ? subagentTokens / total : 0;
-      dom.barMainAgent.hidden = mainTokens === 0;
-      dom.barMainAgent.style.flexGrow = String(mainTokens);
-      dom.barSubAgents.style.flexGrow = String(subagentTokens);
+      const agentSum = mainTokens + subagentTokens;
+      const showMain = agentSum > 0 && mainTokens > 0;
+      const showSub = agentSum > 0 && subagentTokens > 0;
+      dom.barMainAgent.hidden = !showMain;
+      if (showMain) dom.barMainAgent.style.flexGrow = (mainTokens / agentSum).toFixed(6);
+      dom.barSubAgents.hidden = !showSub;
+      if (showSub) dom.barSubAgents.style.flexGrow = (subagentTokens / agentSum).toFixed(6);
       dom.valMainTokens.textContent = fmtTokens(mainTokens);
       dom.valMainShare.textContent = fmtPercent(mainShare);
       dom.valSubTokens.textContent = fmtTokens(subagentTokens);
@@ -774,8 +968,10 @@
     }
 
     if (isGlobal && !isEmpty) {
-      renderActivity(data.series);
+      renderActivity(data.series, period);
     } else {
+      clearActivityInteraction();
+      state.renderedActivityPeriod = '';
       dom.activitySection.hidden = true;
     }
 
@@ -832,6 +1028,8 @@
       state.usageEtag = '';
       delete state.lastDataByPeriod.current;
       state.expandedModels.clear();
+      clearActivityInteraction();
+      state.renderedActivityPeriod = '';
       if (!state.hasConversation && state.activeScope === 'current') {
         state.activeScope = state.lastGlobalBucket;
       }
@@ -885,6 +1083,8 @@
       renderLiveDot();
 
       if (autoSwitchedToGlobal && !state.runtimeError) {
+        clearActivityInteraction();
+        state.renderedActivityPeriod = '';
         const fallbackPeriod = getActivePeriod();
         const cached = state.lastDataByPeriod[fallbackPeriod];
         if (cached) renderUsage(cached, fallbackPeriod);
@@ -915,6 +1115,8 @@
     state.pollSeq += 1;
     state.periodSwitchSeq += 1;
     state.expandedModels.clear();
+    clearActivityInteraction();
+    state.renderedActivityPeriod = '';
     clearLoadingDelay();
 
     const cached = state.lastDataByPeriod[nextPeriod];
@@ -975,9 +1177,14 @@
   document.addEventListener('visibilitychange', () => {
     if (document.hidden) {
       clearPollTimer();
+      if (state.activitySource === 'hover') clearActivityInteraction();
     } else {
       poll(false);
     }
+  });
+
+  window.addEventListener('blur', () => {
+    if (state.activitySource === 'hover') clearActivityInteraction();
   });
 
   window.addEventListener('focus', () => {

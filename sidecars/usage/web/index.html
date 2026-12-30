@@ -73,7 +73,7 @@
 
         <section id="indexing-state" class="indexing-state" aria-live="polite" hidden>
           <div class="indexing-head">
-            <span class="indexing-title">Indexing local conversations</span>
+            <span class="indexing-title" title="Indexing local conversations">Indexing local conversations</span>
             <span id="indexing-count" class="indexing-count tnum"></span>
           </div>
           <div class="indexing-track">
@@ -99,7 +99,12 @@
             </div>
 
             <div id="composition-wrap" class="composition-wrap">
-              <div id="mix-bar" class="mix-bar" role="img" aria-label="Token breakdown"></div>
+              <div id="mix-bar" class="mix-bar" role="img" aria-label="Token breakdown">
+                <div id="bar-mix-cached" class="mix-seg mix-cached" hidden></div>
+                <div id="bar-mix-uncached" class="mix-seg mix-uncached" hidden></div>
+                <div id="bar-mix-write" class="mix-seg mix-write" hidden></div>
+                <div id="bar-mix-output" class="mix-seg mix-output" hidden></div>
+              </div>
               <div id="breakdown-grid" class="breakdown-grid tnum">
                 <div class="breakdown-item">
                   <div class="breakdown-label">
